@@ -252,7 +252,7 @@ func (u *UI) notify(msg string) {
 
 // connect initializes the connection and opens resume, or a new session
 // when resume is empty. prompt is sent once the session exists.
-func (u *UI) connect(ctx context.Context, resume acp.SessionId, prompt string) {
+func (u *UI) connect(ctx context.Context, resume acp.SessionId, prompt string, aside bool) {
 	u.ctx = ctx
 	title := "wist"
 	init, err := u.conn.Initialize(ctx, acp.InitializeRequest{
@@ -287,7 +287,11 @@ func (u *UI) connect(ctx context.Context, resume acp.SessionId, prompt string) {
 	// Without a resume the window starts no session until it needs one, so
 	// opening and quitting wist stores nothing.
 	if prompt != "" {
-		u.post(func(u *UI) { u.submit(prompt) })
+		if aside && resume != "" {
+			u.post(func(u *UI) { u.askAside(prompt) })
+		} else {
+			u.post(func(u *UI) { u.submit(prompt) })
+		}
 	}
 }
 
