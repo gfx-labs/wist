@@ -375,7 +375,7 @@ func (u *UI) btw(question string) {
 	from := u.session
 	u.fork(func(id acp.SessionId) {
 		if u.canSpawn() {
-			if err := u.spawnPane(u.childArgs("--resume", string(id), "-p", question)); err != nil {
+			if err := u.spawnPane(u.childArgs("--resume", string(id), "--btw", "-p", question)); err != nil {
 				u.errorf("btw: %v", err)
 				return
 			}
@@ -391,7 +391,7 @@ func (u *UI) btw(question string) {
 			u.loadSession(id)
 			u.post(func(u *UI) {
 				u.info(fmt.Sprintf("side session forked from %s · /back returns", from))
-				u.submit(question)
+				u.askAside(question)
 			})
 		}()
 	})

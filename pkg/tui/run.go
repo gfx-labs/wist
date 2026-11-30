@@ -32,6 +32,7 @@ type Options struct {
 	Title      string // title for the window's first session
 	Log        string // file that receives the agent's stderr
 	Prompt     string // prompt sent as soon as the window is ready
+	Btw        bool   // Prompt is a side question asked in a forked session (--resume)
 	NoMouse    bool   // leave the mouse to the terminal
 	Theme      string // theme preset overriding the config
 }
@@ -90,7 +91,7 @@ func Run(o Options, cfg config.Config) error {
 			ui.post(func(u *UI) { u.reloading = false })
 		}()
 	}
-	go ui.connect(ctx, acp.SessionId(o.Resume), o.Prompt)
+	go ui.connect(ctx, acp.SessionId(o.Resume), o.Prompt, o.Btw)
 
 	runErr := ui.loop()
 	cancel()
