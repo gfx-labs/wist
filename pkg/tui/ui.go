@@ -40,20 +40,21 @@ type UI struct {
 	pendingTitle string
 
 	// connection and session
-	agentName   string
-	canLoad     bool
-	connected   bool // initialize finished
-	session     acp.SessionId
-	lastSession string
-	title       string
-	options     []acp.SessionConfigOption
-	modeID      string
-	commands    []acp.AvailableCommand
-	plan        []acp.PlanEntry
-	ctxUsed     int
-	ctxSize     int
-	cost        *acp.Cost
-	turnUsage   *acp.Usage
+	agentName    string
+	canLoad      bool
+	forkPromptOK bool
+	connected    bool // initialize finished
+	session      acp.SessionId
+	lastSession  string
+	title        string
+	options      []acp.SessionConfigOption
+	modeID       string
+	commands     []acp.AvailableCommand
+	plan         []acp.PlanEntry
+	ctxUsed      int
+	ctxSize      int
+	cost         *acp.Cost
+	turnUsage    *acp.Usage
 
 	// transcript
 	blocks []*block
@@ -275,6 +276,7 @@ func (u *UI) connect(ctx context.Context, resume acp.SessionId, prompt string, a
 		u.connected = true
 		u.canLoad = init.AgentCapabilities.LoadSession
 		u.imagesOK = init.AgentCapabilities.PromptCapabilities.Image
+		u.forkPromptOK = supportsForkPrompt(init.AgentCapabilities.SessionCapabilities.Fork)
 		if init.AgentInfo != nil {
 			u.agentName = init.AgentInfo.Name + " " + init.AgentInfo.Version
 		}

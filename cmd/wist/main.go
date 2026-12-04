@@ -52,7 +52,7 @@ func rootCommand(cfg config.Config) *cli.Command {
 			&cli.StringFlag{Name: "title", Local: true, Destination: &o.Title, Usage: "title the session this window starts or resumes"},
 			&cli.StringFlag{Name: "log", Local: true, Destination: &o.Log, Usage: "file that receives towa's stderr (default: $XDG_STATE_HOME/wist/towa.log)"},
 			&cli.StringFlag{Name: "p", Local: true, Destination: &o.Prompt, Usage: "send this prompt as soon as the window is ready, starting the session"},
-			&cli.BoolFlag{Name: "btw", Local: true, Destination: &o.Btw, Usage: "with --resume and -p, ask the prompt as a side question that must not continue the session's task"},
+			&cli.BoolFlag{Name: "btw", Local: true, Destination: &o.Btw, Usage: "with --resume and -p, ask a side question in a forked session"},
 			&cli.StringFlag{Name: "theme", Local: true, Destination: &o.Theme, Usage: "color theme preset (e.g. dark, terminal, xresources)"},
 			&cli.BoolFlag{Name: "no-mouse", Local: true, Destination: &o.NoMouse, Usage: "do not capture the mouse (keeps the terminal's own selection)"},
 			socketFlag(&o.Socket),
