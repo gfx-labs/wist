@@ -1,8 +1,8 @@
 # wist
 
-wist is a terminal UI for [towa](https://github.com/gfx-labs/towa), built with [tcell](https://github.com/gdamore/tcell). The design takes a lot from [jcode](https://github.com/1jehuang/jcode).
+wist is a terminal UI for ACP agents, built with [tcell](https://github.com/gdamore/tcell). It uses [towa](https://github.com/gfx-labs/towa) by default. The design takes a lot from [jcode](https://github.com/1jehuang/jcode).
 
-wist windows talk the Agent Client Protocol, using [go-acp](https://github.com/gfx-labs/go-acp), to the wist daemon, which runs one `towa` process for all of them (see below). towa's stderr goes to `$XDG_STATE_HOME/wist/towa.log`.
+wist windows talk the Agent Client Protocol, using [go-acp](https://github.com/gfx-labs/go-acp), to the wist daemon, which runs one agent for all of them (see below). Agent stderr goes to `$XDG_STATE_HOME/wist/<agent>.log` (for example, `towa.log` or `agy.log`).
 
 ```sh
 go install github.com/gfx-labs/wist/cmd/wist@latest
@@ -19,6 +19,32 @@ wist daemon stop                      # stop the daemon and its agent
 wist --help                           # all flags; wist ask --help for ask
 ```
 
+## agents
+
+- **towa** (default): use `--towa`, `--towa-args`, or `--towa-socket` to customize it.
+- **ACP registry**: see `wist agents` or `/agents`, then use `wist --agent <id>`.
+- **Local ACP executable**: use `--agent-command <path-or-name>` and repeat `--agent-arg=<arg>` for each argument, or set `agent_command` in YAML. wist starts it directly over stdio, without a shell.
+
+These are alternative selections. Do not mix their flags in one invocation or their settings in one config file. An explicit command-line selector overrides the configured agent family. For example, `--agent towa` selects towa even when a local command is configured. The same selection flags work with `wist daemon`, `wist sessions`, and `wist ask`.
+
+### Google Antigravity
+
+Install the [Antigravity CLI](https://antigravity.google/docs/cli/acp/), make sure `agy` is on `PATH`, and sign in outside wist with `agy acp --login` (or an interactive `agy` session). Then run:
+
+```sh
+wist --agent-command agy --agent-arg=acp
+```
+
+To make it the default, use this in `~/.config/wist/config.yaml` **instead of** `agent` or the `towa*` settings:
+
+```yaml
+agent_command: ["agy", "acp"]
+```
+
+If a wist daemon is already running on the selected socket, stop it with `wist daemon stop` for that socket before starting the new agent. The local CLI uses your existing Antigravity sign-in and settings. wist does not handle or store the credentials. The ACP registry's `antigravity-acp` is a separate download with its own authentication flow, not the local CLI invocation. For agents offering ACP authentication, `/auth` lists the methods and calls `authenticate` for the one you choose.
+
+Session listing and loading, fork, rename, archive, and delete depend on what the agent advertises. The config and model pickers need options supplied by the session.
+
 ## wist daemon
 
 The first wist window starts the daemon in the background, and later windows connect to it. The daemon runs one agent process and serves ACP on a unix socket: `--socket`, else `$WIST_SOCKET`, else `$XDG_RUNTIME_DIR/wist/daemon.sock`. Pass `--socket` or set `WIST_SOCKET` to run a separate daemon.
@@ -26,7 +52,7 @@ The first wist window starts the daemon in the background, and later windows con
 - A turn keeps running when the window that started it closes. `wist --resume <id or title>` attaches again.
 - Several windows can open one session. Each one sees the others' prompts and output, prompts run in the order they arrive, and a permission request goes to every window, where the first answer wins.
 - Every session's updates are stored in SQLite (`$XDG_STATE_HOME/wist/daemon.db`), so attaching replays from the daemon instead of from the agent. Messages are indexed for full text search.
-- The agent flags (`--towa`, `--agent`, `--towa-args`, args after `--`) take effect only when they start the daemon. A window that finds a daemon already running uses its agent and says so. Run `wist daemon stop` to restart with other flags.
+- [Agent selection flags](#agents) and args after `--` take effect only when they start the daemon. A window that finds a daemon already running uses its agent. Run `wist daemon stop` to restart with other flags.
 - Other ACP clients, such as a web UI, connect to the same socket. Besides ACP, the daemon answers `_wist/sessions` (stored sessions with busy state and viewer count), `_wist/search` (`{"query": "...", "limit": n, "sessionId": "..."}`, sessionId optional), `_wist/reload`, `_wist/shutdown` and `_wist/watch`, after which the connection gets a `_wist/session` notification whenever a session's title, busy state, viewers or pending permission requests change.
 - `wist daemon` runs it in the foreground and logs to stderr. When a window starts it, the log is `$XDG_STATE_HOME/wist/daemon.log`.
 
@@ -42,7 +68,7 @@ wist sessions --json | jq -r '.[].session_id'
 wist sessions --archived only              # archived sessions only
 ```
 
-`--workdir`/`-w` takes a Go regular expression matched against the session's working directory, unanchored, so `-w wist` matches any path containing `wist`. `--title`/`-t` does the same for the title, ignoring case. `--archived` is `exclude` (default), `include` or `only` and needs an agent that advertises the archive capability. `--json` prints `session_id`, `cwd`, `updated_at`, `title` and `archived` fields. `--towa`, `--agent`, `--towa-args` and `--log` describe the daemon's agent, like the other commands, and only apply to a daemon this call starts. `--timeout` (default 30s) bounds the whole listing.
+`--workdir`/`-w` takes a Go regular expression matched against the session's working directory, unanchored, so `-w wist` matches any path containing `wist`. `--title`/`-t` does the same for the title, ignoring case. `--archived` is `exclude` (default), `include` or `only`. `include` and `only` need an agent that advertises the archive capability. `--json` prints `session_id`, `cwd`, `updated_at`, `title` and `archived` fields. The [agent selection flags](#agents) and `--log` only apply to a daemon this call starts. `--timeout` (default 30s) bounds the whole listing.
 
 Exit status: `0` listing succeeded (also when nothing matched), `1` the daemon or its agent failed, `2` a bad flag, regular expression or `--archived` value.
 
@@ -125,6 +151,8 @@ Permissions: when the agent asks (for example in `--ask` mode) and both stdin an
   ```yaml
   towa_args: ["--models=claude:max/claude-opus-5-5"]
   agent: towa
+  # For a local ACP agent, replace the two settings above with:
+  # agent_command: ["agy", "acp"]
   spawn_hook: "tmux split-window -h {cmd}"
   notify: auto
   input_mode: vim   # or emacs (default)

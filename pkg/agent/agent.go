@@ -1,5 +1,4 @@
-// Package agent launches the ACP agent child process (towa or a registry
-// agent) for wist. The TUI and wist ask share it.
+// Package agent selects and launches the ACP agent for wist.
 package agent
 
 import (
@@ -82,7 +81,9 @@ func Spawn(ctx context.Context, o Options) (*Process, error) {
 	if err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(logFile, "\n--- wist %s: %s %s\n", time.Now().Format(time.RFC3339), o.Bin, strings.Join(o.Args, " "))
+	if _, err := fmt.Fprintf(logFile, "\n--- wist %s: %s\n", time.Now().Format(time.RFC3339), o.Bin); err != nil {
+		return nil, errors.Join(fmt.Errorf("write agent log header: %w", err), logFile.Close())
+	}
 	cmd := exec.CommandContext(ctx, o.Bin, o.Args...)
 	cmd.Dir = o.Cwd
 	if len(o.Env) > 0 {

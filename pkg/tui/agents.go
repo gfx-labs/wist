@@ -16,9 +16,9 @@ func (u *UI) pickAgent() {
 				u.errorf("%v", err)
 				return
 			}
-			items := []pickItem{{label: "towa", detail: "default", value: "towa", current: u.opts.Agent == "" || u.opts.Agent == "towa"}}
+			items := []pickItem{{label: "towa", detail: "default", value: "towa", current: u.opts.Agent.Name() == "towa"}}
 			for _, a := range r.Agents {
-				items = append(items, pickItem{label: a.Name + " (" + a.ID + ")", detail: a.Version + " · " + a.Description, value: a.ID, current: a.ID == u.opts.Agent})
+				items = append(items, pickItem{label: a.Name + " (" + a.ID + ")", detail: a.Version + " · " + a.Description, value: a.ID, current: a.ID == u.opts.Agent.Name()})
 			}
 			u.openPicker("ACP agents", items, 0, func(it pickItem) {
 				args := []string{"--agent", it.value}
