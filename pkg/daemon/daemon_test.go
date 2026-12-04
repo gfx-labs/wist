@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -43,7 +44,15 @@ func runFakeAgent() {
 }
 
 func (a *fakeAgent) Initialize(context.Context, acp.InitializeRequest) (acp.InitializeResponse, error) {
-	return acp.InitializeResponse{ProtocolVersion: acp.ProtocolVersionNumber, AgentCapabilities: acp.AgentCapabilities{LoadSession: true}}, nil
+	return acp.InitializeResponse{
+		ProtocolVersion: acp.ProtocolVersionNumber,
+		AgentCapabilities: acp.AgentCapabilities{
+			LoadSession: true,
+			SessionCapabilities: acp.SessionCapabilities{Fork: &acp.SessionForkCapabilities{Meta: map[string]any{
+				"towa": map[string]any{"fork": map[string]any{"prompt": true, "readOnly": true}},
+			}}},
+		},
+	}, nil
 }
 
 func (a *fakeAgent) NewSession(context.Context, acp.NewSessionRequest) (acp.NewSessionResponse, error) {
@@ -215,8 +224,14 @@ func connectViewer(t *testing.T, socket string, answer bool) *testViewer {
 	v := &testViewer{answer: answer, asked: make(chan acp.SessionId, 4)}
 	v.conn = acp.NewClientSideConnection(v, c, c, nil)
 	go func() { _ = v.conn.Serve(t.Context()) }()
-	if _, err := v.conn.Initialize(t.Context(), acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}); err != nil {
+	init, err := v.conn.Initialize(t.Context(), acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
+	if err != nil {
 		t.Fatal(err)
+	}
+	fork := init.AgentCapabilities.SessionCapabilities.Fork
+	want := map[string]any{"towa": map[string]any{"fork": map[string]any{"prompt": true, "readOnly": true}}}
+	if fork == nil || !reflect.DeepEqual(fork.Meta, want) {
+		t.Fatalf("viewer fork capability = %#v, want metadata %v", fork, want)
 	}
 	return v
 }
