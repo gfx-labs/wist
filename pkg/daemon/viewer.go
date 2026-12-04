@@ -292,12 +292,15 @@ func (v *viewer) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 func (v *viewer) Cancel(ctx context.Context, p acp.CancelNotification) error {
 	d := v.d
 	d.mu.Lock()
-	s := d.sessions[p.SessionId]
+	var up *upstream
+	if s := d.sessions[p.SessionId]; s != nil {
+		up = s.up
+	}
 	d.mu.Unlock()
-	if s == nil || s.up == nil {
+	if up == nil {
 		return nil
 	}
-	return s.up.conn.Cancel(ctx, p)
+	return up.conn.Cancel(ctx, p)
 }
 
 func (v *viewer) SetSessionConfigOption(ctx context.Context, p acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {

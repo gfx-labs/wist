@@ -12,6 +12,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	acp "github.com/gfx-labs/go-acp"
+	"github.com/gfx-labs/wist/pkg/agent"
 	"github.com/gfx-labs/wist/pkg/config"
 	"github.com/gfx-labs/wist/pkg/daemon"
 	"github.com/gfx-labs/wist/pkg/editor"
@@ -40,21 +41,22 @@ type UI struct {
 	pendingTitle string
 
 	// connection and session
-	agentName    string
-	canLoad      bool
-	forkPromptOK bool
-	connected    bool // initialize finished
-	session      acp.SessionId
-	lastSession  string
-	title        string
-	options      []acp.SessionConfigOption
-	modeID       string
-	commands     []acp.AvailableCommand
-	plan         []acp.PlanEntry
-	ctxUsed      int
-	ctxSize      int
-	cost         *acp.Cost
-	turnUsage    *acp.Usage
+	agentName      string
+	init           acp.InitializeResponse
+	authenticating bool
+	forkPromptOK   bool
+	connected      bool // initialize finished
+	session        acp.SessionId
+	lastSession    string
+	title          string
+	options        []acp.SessionConfigOption
+	modeID         string
+	commands       []acp.AvailableCommand
+	plan           []acp.PlanEntry
+	ctxUsed        int
+	ctxSize        int
+	cost           *acp.Cost
+	turnUsage      *acp.Usage
 
 	// transcript
 	blocks []*block
@@ -269,22 +271,26 @@ func (u *UI) connect(ctx context.Context, resume acp.SessionId, prompt string, a
 		},
 	})
 	if err != nil {
-		u.post(func(u *UI) { u.errorf("initialize: %v (towa log: %s)", err, u.opts.Log) })
+		u.post(func(u *UI) { u.errorf("initialize: %v (agent log: %s)", agent.AuthError(err, init), u.opts.Log) })
 		return
 	}
 	u.post(func(u *UI) {
 		u.connected = true
-		u.canLoad = init.AgentCapabilities.LoadSession
+		u.init = init
 		u.imagesOK = init.AgentCapabilities.PromptCapabilities.Image
 		u.forkPromptOK = supportsForkPrompt(init.AgentCapabilities.SessionCapabilities.Fork)
 		if init.AgentInfo != nil {
 			u.agentName = init.AgentInfo.Name + " " + init.AgentInfo.Version
 		}
 	})
-	if resume != "" && init.AgentCapabilities.LoadSession {
-		u.resumeRef(string(resume))
-	} else if resume != "" {
-		u.post(func(u *UI) { u.info("the agent cannot load sessions; the first prompt starts a new one") })
+	if resume != "" {
+		if !init.AgentCapabilities.LoadSession {
+			u.post(func(u *UI) { u.info("the agent cannot load sessions") })
+			return
+		}
+		if !u.resumeRef(string(resume), init) {
+			return
+		}
 	}
 	// Without a resume the window starts no session until it needs one, so
 	// opening and quitting wist stores nothing.
@@ -308,6 +314,8 @@ func (u *UI) reloadAgent() {
 		u.notify("wait for the turn to end first")
 	case u.session == "":
 		u.notify("no session yet")
+	case !u.init.AgentCapabilities.LoadSession:
+		u.info("the agent cannot load sessions after a restart")
 	case u.reloading:
 		u.notify("already reloading")
 	default:
@@ -322,7 +330,7 @@ func (u *UI) newSession() {
 	resp, err := u.conn.NewSession(u.ctx, acp.NewSessionRequest{Cwd: u.opts.Cwd, McpServers: []acp.McpServer{}})
 	u.post(func(u *UI) {
 		if err != nil {
-			u.errorf("new session: %v", err)
+			u.errorf("new session: %v", agent.AuthError(err, u.init))
 			return
 		}
 		u.adoptSession(resp)
@@ -341,16 +349,20 @@ func (u *UI) adoptSession(resp acp.NewSessionResponse) {
 	u.applyPendingTitle()
 }
 
-func (u *UI) loadSession(id acp.SessionId) {
+func (u *UI) loadSession(id acp.SessionId) bool {
 	// Updates replayed during load arrive before the response, so the
 	// transcript is reset first.
 	done := make(chan struct{})
 	u.post(func(u *UI) { u.resetSession(id); close(done) })
-	<-done
+	select {
+	case <-done:
+	case <-u.ctx.Done():
+		return false
+	}
 	resp, err := u.conn.LoadSession(u.ctx, acp.LoadSessionRequest{SessionId: id, Cwd: u.opts.Cwd, McpServers: []acp.McpServer{}})
 	u.post(func(u *UI) {
 		if err != nil {
-			u.errorf("load session %s: %v", id, err)
+			u.errorf("load session %s: %v", id, agent.AuthError(err, u.init))
 			if u.session == id {
 				// Leave no dead session behind; the next prompt starts one.
 				u.session, u.lastSession = "", ""
@@ -364,6 +376,7 @@ func (u *UI) loadSession(id acp.SessionId) {
 		u.info(fmt.Sprintf("resumed session %s", id))
 		u.applyPendingTitle()
 	})
+	return err == nil
 }
 
 func (u *UI) resetSession(id acp.SessionId) {
@@ -545,6 +558,10 @@ func (u *UI) submit(text string) {
 	if strings.HasPrefix(text, "/") && u.localCommand(text) {
 		return
 	}
+	if !u.connected || u.authenticating {
+		u.info("wait for the agent to connect or finish authenticating")
+		return
+	}
 	if u.busy {
 		u.queue = append(u.queue, text)
 		u.addBlock(&block{kind: kindUser, text: text, queued: true})
@@ -589,7 +606,7 @@ func (u *UI) newSessionTurn(text, shown string) {
 		u.post(func(u *UI) {
 			if err != nil {
 				u.busy = false
-				u.errorf("new session: %v", err)
+				u.errorf("new session: %v", agent.AuthError(err, u.init))
 				return
 			}
 			u.adoptSession(resp)
@@ -649,7 +666,7 @@ func (u *UI) endTurn(id acp.SessionId, resp acp.PromptResponse, err error) {
 		}
 	}
 	if err != nil {
-		u.errorf("%v", err)
+		u.errorf("%v", agent.AuthError(err, u.init))
 	} else {
 		u.lastStop = string(resp.StopReason)
 		u.turnUsage = resp.Usage
@@ -878,12 +895,20 @@ func (u *UI) pickConfig() {
 }
 
 func (u *UI) pickSession() {
+	if !u.init.AgentCapabilities.LoadSession {
+		u.info("the agent cannot load sessions")
+		return
+	}
+	if u.init.AgentCapabilities.SessionCapabilities.List == nil {
+		u.info("the agent cannot list sessions. Use /resume <session-id> instead")
+		return
+	}
 	cwd := u.opts.Cwd
 	go func() {
 		resp, err := u.conn.ListSessions(u.ctx, acp.ListSessionsRequest{Cwd: &cwd})
 		switch {
 		case err != nil:
-			u.post(func(u *UI) { u.errorf("list sessions: %v", err) })
+			u.post(func(u *UI) { u.errorf("list sessions: %v", agent.AuthError(err, u.init)) })
 		case len(resp.Sessions) == 0:
 			u.post(func(u *UI) { u.notify("no stored sessions for " + cwd) })
 		default:
@@ -925,7 +950,16 @@ func (u *UI) showSessions(title string, list []acp.SessionInfo, withCwd bool) {
 			}
 			items = append(items, pickItem{label: label, detail: strings.Join(parts, " · "), value: string(s.SessionId), current: s.SessionId == u.session})
 		}
-		u.openPicker(title+" · ctrl+d delete · ctrl+a archive · ctrl+r rename", items, 0, func(it pickItem) {
+		caps := u.init.AgentCapabilities.SessionCapabilities
+		for _, hint := range []struct {
+			ok    bool
+			label string
+		}{{caps.Delete != nil, "ctrl+d delete"}, {caps.Archive != nil, "ctrl+a archive"}, {caps.Title != nil, "ctrl+r rename"}} {
+			if hint.ok {
+				title += " · " + hint.label
+			}
+		}
+		u.openPicker(title, items, 0, func(it pickItem) {
 			if u.busy {
 				u.notify("wait for the turn to end first")
 				return
@@ -943,7 +977,11 @@ func (u *UI) showSessions(title string, list []acp.SessionInfo, withCwd bool) {
 				u.archiveSession(id)
 			case tcell.KeyCtrlR:
 				u.picker = nil
-				u.ed.Set("/rename --id " + it.value + " ")
+				if caps.Title == nil {
+					u.info("this agent does not support setting session titles")
+				} else {
+					u.ed.Set("/rename --id " + it.value + " ")
+				}
 			default:
 				return false
 			}

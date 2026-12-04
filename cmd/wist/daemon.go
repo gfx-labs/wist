@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 
 	"github.com/gfx-labs/wist/pkg/agent"
@@ -36,28 +35,20 @@ func socketFlag(dest *string) *cli.StringFlag {
 
 func daemonCommand(cfg config.Config) *cli.Command {
 	var (
-		ao     agent.Options
-		extra  string
-		socket string
+		logPath string
+		socket  string
 	)
-	defTowa := cfg.Towa
-	if defTowa == "" {
-		defTowa = "towa"
-	}
 	return &cli.Command{
-		Name:         "daemon",
-		Usage:        "run the daemon that holds the agent and serves wist windows",
-		UsageText:    "wist daemon [flags] [-- agent args...]\nwist daemon stop",
-		Description:  daemonHelp,
-		OnUsageError: usageError,
-		Flags: []cli.Flag{
+		Name:                      "daemon",
+		Usage:                     "run the daemon that holds the agent and serves wist windows",
+		UsageText:                 "wist daemon [flags] [-- agent args...]\nwist daemon stop",
+		Description:               daemonHelp,
+		OnUsageError:              usageError,
+		DisableSliceFlagSeparator: true,
+		Flags: agentFlags(
 			socketFlag(&socket),
-			&cli.StringFlag{Name: "towa", Value: defTowa, Destination: &ao.Bin, Usage: "path of the towa binary"},
-			&cli.StringFlag{Name: "agent", Value: cfg.Agent, Destination: &ao.Agent, Usage: "run this ACP registry agent instead of towa"},
-			&cli.StringFlag{Name: "towa-args", Destination: &extra, Usage: "extra arguments for the agent, split on spaces"},
-			&cli.StringFlag{Name: "towa-socket", Value: cfg.TowaSocket, Destination: &ao.Socket, Usage: "connect to the towa daemon on this unix socket, starting towa serve on it when none listens"},
-			&cli.StringFlag{Name: "log", Destination: &ao.Log, Usage: "file that receives the agent's stderr (default: $XDG_STATE_HOME/wist/towa.log)"},
-		},
+			&cli.StringFlag{Name: "log", Destination: &logPath, Usage: "agent stderr (default: $XDG_STATE_HOME/wist/<agent>.log)"},
+		),
 		Commands: []*cli.Command{{
 			Name:  "stop",
 			Usage: "stop the running daemon and its agent",
@@ -70,23 +61,17 @@ func daemonCommand(cfg config.Config) *cli.Command {
 			},
 		}},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
-			if ao.Agent == "towa" {
-				ao.Agent = ""
+			sel, err := selectAgent(cmd, cfg, cmd.Args().Slice())
+			if err != nil {
+				return err
 			}
-			rest := cmd.Args().Slice()
-			if ao.Agent == "" && extra == "" && len(rest) == 0 {
-				ao.Args = append(ao.Args, cfg.TowaArgs...)
-			}
-			ao.Args = append(append(ao.Args, strings.Fields(extra)...), rest...)
-			if ao.Log == "" {
-				ao.Log = agent.DefaultLog(ao.Agent)
-			}
+			ao := sel.ProcessOptions("", logPath)
 			if err := agent.Resolve(&ao, func(s string) { fmt.Fprintln(os.Stderr, "wist daemon:", s) }); err != nil {
 				return cli.Exit("wist daemon: "+err.Error(), 1)
 			}
 			ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			err := daemon.Run(ctx, daemon.Options{
+			err = daemon.Run(ctx, daemon.Options{
 				Agent:  ao,
 				Socket: socket,
 				DB:     daemon.DBPath(),

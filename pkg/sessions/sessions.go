@@ -10,6 +10,7 @@ import (
 	"time"
 
 	acp "github.com/gfx-labs/go-acp"
+	"github.com/gfx-labs/wist/pkg/agent"
 	"github.com/gfx-labs/wist/pkg/daemon"
 )
 
@@ -89,10 +90,7 @@ func List(ctx context.Context, o Options) ([]Session, error) {
 	req := acp.ListSessionsRequest{}
 	switch o.Archived {
 	case "", "exclude":
-		if o.Archived != "" {
-			if caps.Archive == nil {
-				return nil, fmt.Errorf("--archived: this agent cannot list archived sessions")
-			}
+		if o.Archived != "" && caps.Archive != nil {
 			req.Archived = new(acp.SessionArchiveFilterExclude)
 		}
 	case "include", "only":
@@ -112,7 +110,7 @@ func List(ctx context.Context, o Options) ([]Session, error) {
 		return resp, err
 	}, req)
 	if err != nil {
-		return nil, fmt.Errorf("list sessions: %w", err)
+		return nil, fmt.Errorf("list sessions: %w", agent.AuthError(err, init))
 	}
 	out := make([]Session, 0, len(all))
 	for _, s := range all {

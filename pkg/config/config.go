@@ -17,6 +17,7 @@ import (
 //	towa_args: ["--models=claude:max/claude-opus-5-5"]
 //	towa_socket: /run/user/1000/towa.sock  # connect to a towa daemon, starting it when absent
 //	agent: towa              # or a registry id such as gemini
+//	# agent_command: ["agy", "acp"]  # instead of agent or towa settings
 //	spawn_hook: "tmux split-window -h {cmd}"
 //	input_mode: vim         # or emacs (default)
 //	tool_output: hidden     # or preview (default) or full
@@ -27,18 +28,19 @@ import (
 //	  model_picker: ctrl+g
 //	  theme_picker: [f2, alt+t]
 type Config struct {
-	Towa       string              // path of the towa binary
-	TowaArgs   []string            // default towa arguments
-	TowaSocket string              // towa daemon socket to connect to, started when absent
-	Agent      string              // default registry agent id
-	SpawnHook  string              // shell command that opens {cmd} in a new pane
-	Theme      string              // theme preset name
-	Notify     string              // auto, off, desktop or terminal
-	InputMode  string              // emacs or vim
-	ToolOutput string              // hidden, preview or full
-	Colors     map[string]string   // theme color overrides
-	Keys       map[string][]string // key bindings by action name
-	Warnings   []string            // problems found while loading
+	Towa         string              // path of the towa binary
+	TowaArgs     []string            // default towa arguments
+	TowaSocket   string              // towa daemon socket to connect to, started when absent
+	Agent        string              // default registry agent id
+	AgentCommand []string            // local ACP executable and its arguments
+	SpawnHook    string              // shell command that opens {cmd} in a new pane
+	Theme        string              // theme preset name
+	Notify       string              // auto, off, desktop or terminal
+	InputMode    string              // emacs or vim
+	ToolOutput   string              // hidden, preview or full
+	Colors       map[string]string   // theme color overrides
+	Keys         map[string][]string // key bindings by action name
+	Warnings     []string            // problems found while loading
 }
 
 func dir() string {
@@ -117,6 +119,22 @@ func parse(b []byte) (Config, error) {
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		kn, v := root.Content[i], root.Content[i+1]
 		k := kn.Value
+		if k == "agent_command" {
+			c.AgentCommand = []string{}
+			if v.Kind != yaml.SequenceNode {
+				warn(v, "agent_command must be a list of strings")
+				continue
+			}
+			for _, arg := range v.Content {
+				if arg.Kind != yaml.ScalarNode || arg.Tag != "!!str" {
+					warn(arg, "agent_command must contain only strings")
+					c.AgentCommand = []string{}
+					break
+				}
+				c.AgentCommand = append(c.AgentCommand, arg.Value)
+			}
+			continue
+		}
 		if k == "theme" && v.Kind == yaml.MappingNode {
 			for j := 0; j+1 < len(v.Content); j += 2 {
 				tk, tv := v.Content[j].Value, v.Content[j+1]

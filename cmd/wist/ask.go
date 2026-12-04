@@ -17,23 +17,15 @@ import (
 
 func askCommand(cfg config.Config) *cli.Command {
 	var f ask.Flags
-	defTowa := cfg.Towa
-	if defTowa == "" {
-		defTowa = "towa"
-	}
 	return &cli.Command{
 		Name:         "ask",
 		Usage:        "run one prompt without the terminal UI and exit",
 		UsageText:    "wist ask [flags] [--] <prompt...>",
 		Description:  ask.Help,
 		OnUsageError: usageError,
-		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "towa", Value: defTowa, Destination: &f.Bin, Usage: "path of the towa binary"},
-			&cli.StringFlag{Name: "agent", Value: cfg.Agent, Destination: &f.Agent, Usage: "run this ACP registry agent instead of towa"},
-			&cli.StringFlag{Name: "towa-args", Destination: &f.TowaArgs, Usage: "extra arguments for the agent, split on spaces"},
-			&cli.StringFlag{Name: "towa-socket", Value: cfg.TowaSocket, Destination: &f.Socket, Usage: "connect to the towa daemon on this unix socket, starting towa serve on it when none listens"},
+		Flags: agentFlags(
 			&cli.StringFlag{Name: "cwd", Destination: &f.Cwd, Usage: "working directory of the session (default: current directory)"},
-			&cli.StringFlag{Name: "log", Destination: &f.Log, Usage: "file that receives the agent's stderr (default: $XDG_STATE_HOME/wist/towa.log)"},
+			&cli.StringFlag{Name: "log", Destination: &f.Log, Usage: "agent stderr (default: $XDG_STATE_HOME/wist/<agent>.log)"},
 			&cli.StringFlag{Name: "resume", Destination: &f.Resume, Usage: "continue the session with this id, title or part of a title, or \"last\" for the latest one in cwd"},
 			&cli.BoolFlag{Name: "no-save", Destination: &f.NoSave, Usage: "do not keep the session (deleted after the run)"},
 			&cli.StringFlag{Name: "model", Destination: &f.Model, Usage: "model for this run (value or name of the agent's model option)"},
@@ -47,19 +39,24 @@ func askCommand(cfg config.Config) *cli.Command {
 			&cli.BoolFlag{Name: "quiet", Destination: &f.Quiet, Usage: "print no assistant text (exit status only)"},
 			&cli.BoolFlag{Name: "no-color", Destination: &f.NoColor, Usage: "no colors on stderr (also NO_COLOR or TERM=dumb)"},
 			&cli.BoolFlag{Name: "prompt-permissions", Destination: &f.PromptPermissions, Usage: "ask on the terminal for permissions even with --json or --quiet"},
-		},
+		),
 		DisableSliceFlagSeparator: true,
 		Action: func(ctx context.Context, cmd *cli.Command) error {
+			sel, err := selectAgent(cmd, cfg, nil)
+			if err != nil {
+				return err
+			}
+			f.Options.Options = sel.ProcessOptions(f.Cwd, f.Log)
 			f.Args = cmd.Args().Slice()
-			return cli.Exit("", runAsk(ctx, f, cfg))
+			return cli.Exit("", runAsk(ctx, f))
 		},
 	}
 }
 
 // runAsk runs `wist ask` and returns the exit status.
-func runAsk(ctx context.Context, f ask.Flags, cfg config.Config) int {
+func runAsk(ctx context.Context, f ask.Flags) int {
 	piped := !term.IsTerminal(int(os.Stdin.Fd()))
-	o, err := ask.Prepare(f, cfg, os.Stdin, piped)
+	o, err := ask.Prepare(f, os.Stdin, piped)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "wist ask:", err)
 		return ask.ExitCode("", err)

@@ -22,12 +22,7 @@ import (
 
 // Options configures one wist ask run.
 type Options struct {
-	Bin    string   // agent binary (towa unless Agent is set)
-	Agent  string   // registry agent id; empty means towa
-	Args   []string // agent arguments
-	Cwd    string   // session working directory
-	Log    string   // file that receives the agent's stderr
-	Socket string   // towa daemon socket; empty runs towa as a child
+	agent.Options
 	Prompt string   // prompt text
 	Images []string // image files to attach
 	Resume string   // session id, title or part of a title, or "last"
@@ -160,7 +155,7 @@ func (r *runner) run(ctx context.Context) (res Result, err error) {
 		images = append(images, im)
 	}
 
-	ao := agent.Options{Bin: r.o.Bin, Agent: r.o.Agent, Args: r.o.Args, Cwd: r.o.Cwd, Log: r.o.Log, Socket: r.o.Socket}
+	ao := r.o.Options
 	if err := agent.Resolve(&ao, func(s string) { r.out.line(dim, s) }); err != nil {
 		return res, err
 	}
@@ -237,13 +232,16 @@ func (r *runner) run(ctx context.Context) (res Result, err error) {
 		id := r.o.Resume
 		switch {
 		case id == "last":
+			if caps.SessionCapabilities.List == nil {
+				return res, errors.New("--resume last: this agent cannot list sessions. Use a session id instead")
+			}
 			var list acp.ListSessionsResponse
 			cwd := r.o.Cwd
 			if err := call(func(c context.Context) (err error) {
 				list, err = r.conn.ListSessions(c, acp.ListSessionsRequest{Cwd: &cwd})
 				return err
 			}); err != nil {
-				return res, fmt.Errorf("list sessions: %w", err)
+				return res, fmt.Errorf("list sessions: %w", agent.AuthError(err, r.init))
 			}
 			id = LatestSession(list.Sessions)
 			if id == "" {
@@ -258,7 +256,7 @@ func (r *runner) run(ctx context.Context) (res Result, err error) {
 				return resp, err
 			}, acp.ListSessionsRequest{})
 			if err != nil {
-				return res, fmt.Errorf("list sessions: %w", err)
+				return res, fmt.Errorf("list sessions: %w", agent.AuthError(err, r.init))
 			}
 			// No match falls through to loading id as given, which may be
 			// an unlisted (archived) session.
@@ -281,7 +279,7 @@ func (r *runner) run(ctx context.Context) (res Result, err error) {
 			resp, err = r.conn.LoadSession(c, acp.LoadSessionRequest{SessionId: r.sid, Cwd: r.o.Cwd, McpServers: []acp.McpServer{}, SystemPrompt: sys})
 			return err
 		}); err != nil {
-			return res, fmt.Errorf("load session %s: %w", id, err)
+			return res, fmt.Errorf("load session %s: %w", id, agent.AuthError(err, r.init))
 		}
 		r.opts = resp.ConfigOptions
 	} else {
@@ -290,7 +288,7 @@ func (r *runner) run(ctx context.Context) (res Result, err error) {
 			resp, err = r.conn.NewSession(c, acp.NewSessionRequest{Cwd: r.o.Cwd, McpServers: []acp.McpServer{}, SystemPrompt: sys})
 			return err
 		}); err != nil {
-			return res, fmt.Errorf("new session: %w", err)
+			return res, fmt.Errorf("new session: %w", agent.AuthError(err, r.init))
 		}
 		r.sid = resp.SessionId
 		r.opts = resp.ConfigOptions
@@ -368,7 +366,7 @@ func (r *runner) run(ctx context.Context) (res Result, err error) {
 		return res, stopErr
 	}
 	if a.err != nil {
-		return res, a.err
+		return res, agent.AuthError(a.err, r.init)
 	}
 	res.StopReason = string(a.resp.StopReason)
 	if u := a.resp.Usage; u != nil {

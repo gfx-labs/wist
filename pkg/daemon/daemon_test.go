@@ -31,14 +31,15 @@ func TestMain(m *testing.M) {
 // fakeAgent echoes each prompt after asking for permission, and replays a
 // session's prompts and answers on session/load.
 type fakeAgent struct {
-	conn *acp.AgentSideConnection
-	mu   sync.Mutex
-	logs map[acp.SessionId][]acp.SessionUpdate
-	n    int
+	conn      *acp.AgentSideConnection
+	cancelled chan acp.SessionId
+	mu        sync.Mutex
+	logs      map[acp.SessionId][]acp.SessionUpdate
+	n         int
 }
 
 func runFakeAgent() {
-	a := &fakeAgent{logs: map[acp.SessionId][]acp.SessionUpdate{}}
+	a := &fakeAgent{logs: map[acp.SessionId][]acp.SessionUpdate{}, cancelled: make(chan acp.SessionId, 1)}
 	a.conn = acp.NewAgentSideConnection(a, os.Stdout, os.Stdin, nil)
 	_ = a.conn.Serve(context.Background())
 }
@@ -77,6 +78,21 @@ func (a *fakeAgent) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (
 func (a *fakeAgent) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptResponse, error) {
 	text := p.Prompt[0].Text.Text
 	title := "run " + text
+	if text == "wait for cancel" {
+		u := acp.SessionUpdate{ToolCall: &acp.SessionUpdateToolCall{ToolCallId: "t", Title: title}}
+		if err := a.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: p.SessionId, Update: u}); err != nil {
+			return acp.PromptResponse{}, err
+		}
+		select {
+		case id := <-a.cancelled:
+			if id != p.SessionId {
+				return acp.PromptResponse{}, fmt.Errorf("cancelled wrong session %s", id)
+			}
+			return acp.PromptResponse{StopReason: acp.StopReasonCancelled}, nil
+		case <-ctx.Done():
+			return acp.PromptResponse{}, ctx.Err()
+		}
+	}
 	perm, err := a.conn.RequestPermission(ctx, acp.RequestPermissionRequest{
 		SessionId: p.SessionId,
 		ToolCall:  acp.ToolCallUpdate{ToolCallId: "t", Title: &title},
@@ -106,7 +122,14 @@ func (a *fakeAgent) Authenticate(context.Context, acp.AuthenticateRequest) (acp.
 func (a *fakeAgent) Logout(context.Context, acp.LogoutRequest) (acp.LogoutResponse, error) {
 	return acp.LogoutResponse{}, nil
 }
-func (a *fakeAgent) Cancel(context.Context, acp.CancelNotification) error { return nil }
+func (a *fakeAgent) Cancel(ctx context.Context, p acp.CancelNotification) error {
+	select {
+	case a.cancelled <- p.SessionId:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 func (a *fakeAgent) CloseSession(context.Context, acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
 	return acp.CloseSessionResponse{}, nil
 }
@@ -144,6 +167,8 @@ func (v *testViewer) SessionUpdate(_ context.Context, n acp.SessionNotification)
 		text = "user: " + u.UserMessageChunk.Content.Text.Text
 	case u.AgentMessageChunk != nil:
 		text = "agent: " + u.AgentMessageChunk.Content.Text.Text
+	case u.ToolCall != nil:
+		text = "tool: " + u.ToolCall.Title
 	default:
 		return nil
 	}
@@ -238,6 +263,34 @@ func connectViewer(t *testing.T, socket string, answer bool) *testViewer {
 
 func prompt(text string) []acp.ContentBlock {
 	return []acp.ContentBlock{{Text: &acp.ContentBlockText{Text: text}}}
+}
+
+func TestCancelAfterToolUpdate(t *testing.T) {
+	dir := t.TempDir()
+	socket, stop := startDaemon(t, dir)
+	defer stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	v := connectViewer(t, socket, false)
+	ns, err := v.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		resp, err := v.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("wait for cancel")})
+		if err == nil && resp.StopReason != acp.StopReasonCancelled {
+			err = fmt.Errorf("expected cancelled turn, got %s", resp.StopReason)
+		}
+		done <- err
+	}()
+	v.waitFor(t, "tool: run wait for cancel")
+	if err := v.conn.Cancel(ctx, acp.CancelNotification{SessionId: ns.SessionId}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestViewersShareSession(t *testing.T) {

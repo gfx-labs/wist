@@ -11,45 +11,33 @@ import (
 	"os"
 
 	acp "github.com/gfx-labs/go-acp"
+	"github.com/gfx-labs/wist/pkg/agent"
 	"github.com/gfx-labs/wist/pkg/config"
 	"github.com/gfx-labs/wist/pkg/daemon"
 )
 
 // Options holds the command line settings for one wist session.
 type Options struct {
-	Towa     string   // agent binary (towa unless Agent is set)
-	Agent    string   // registry agent id; empty means towa
-	Args     []string // full argument list for the agent process
-	PassArgs []string // the user's extra agent args, forwarded to child windows
-	AgentSet bool     // the agent was chosen on the command line
-	Socket   string   // daemon socket
-	// TowaSocket is a towa daemon socket the wist daemon connects to;
-	// empty runs towa as the daemon's child.
-	TowaSocket string
-	Cwd        string // session working directory
-	CwdSet     bool   // Cwd was given on the command line
-	Resume     string // session to load instead of starting one: id, title or part of a title
-	Title      string // title for the window's first session
-	Log        string // file that receives the agent's stderr
-	Prompt     string // prompt sent as soon as the window is ready
-	Btw        bool   // Prompt is a side question asked in a forked session (--resume)
-	NoMouse    bool   // leave the mouse to the terminal
-	Theme      string // theme preset overriding the config
+	Agent    agent.Selection
+	AgentSet bool   // the agent was chosen on the command line
+	Socket   string // daemon socket
+	Cwd      string // session working directory
+	CwdSet   bool   // Cwd was given on the command line
+	Resume   string // session to load instead of starting one: id, title or part of a title
+	Title    string // title for the window's first session
+	Log      string // file that receives the agent's stderr
+	Prompt   string // prompt sent as soon as the window is ready
+	Btw      bool   // Prompt is a side question asked in a forked session (--resume)
+	NoMouse  bool   // leave the mouse to the terminal
+	Theme    string // theme preset overriding the config
 }
 
 // DaemonArgs are the wist arguments that start a daemon running the agent
 // o describes.
 func (o Options) DaemonArgs() []string {
 	args := []string{"daemon", "--socket", o.Socket, "--log", o.Log}
-	if o.TowaSocket != "" {
-		args = append(args, "--towa-socket", o.TowaSocket)
-	}
-	if o.Agent != "" {
-		args = append(args, "--agent", o.Agent)
-	} else {
-		args = append(args, "--towa", o.Towa)
-	}
-	return append(append(args, "--"), o.Args...)
+	flags, rest := o.Agent.Flags()
+	return append(append(append(args, flags...), "--"), rest...)
 }
 
 // Run connects to the daemon on o.Socket, starting it when none is
@@ -99,7 +87,10 @@ func Run(o Options, cfg config.Config) error {
 		runErr = ui.reexec()
 	}
 	if ui.lastSession != "" {
-		fmt.Printf("session %s\nresume with: wist --resume %s\n", ui.lastSession, ui.lastSession)
+		fmt.Printf("session %s\n", ui.lastSession)
+		if ui.init.AgentCapabilities.LoadSession {
+			fmt.Printf("resume with: %s\n", shellJoin(append([]string{"wist"}, ui.childArgs("--resume", ui.lastSession)...)))
+		}
 	}
 	return runErr
 }
