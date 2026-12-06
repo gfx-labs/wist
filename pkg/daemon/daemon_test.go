@@ -490,9 +490,16 @@ func TestProfilesShareDaemon(t *testing.T) {
 	if _, err := c.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: ns.SessionId, Cwd: dir, McpServers: []acp.McpServer{}}); err != nil {
 		t.Fatal(err)
 	}
-	c.waitFor(t, "user: hi", "agent: echo hi")
+	// The replay arrives before the load response.
+	if got := strings.Join(c.seen(), "\n"); got != "user: hi\nagent: echo hi" {
+		t.Fatalf("replay before load response: %q", got)
+	}
+	raw, err := Request(ctx, socket, MethodProfiles, map[string]any{})
+	if err != nil || !strings.Contains(string(raw), `"default":"one"`) {
+		t.Fatalf("profiles: %s %v", raw, err)
+	}
 
-	raw, err := Request(ctx, socket, MethodSessions, map[string]any{})
+	raw, err = Request(ctx, socket, MethodSessions, map[string]any{})
 	if err != nil {
 		t.Fatal(err)
 	}

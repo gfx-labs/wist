@@ -24,9 +24,11 @@ type Options struct {
 	// Profile resolves a profile name to its agent, "" naming the default
 	// profile.
 	Profile func(name string) (agent.Profile, error)
-	Socket  string // unix socket to listen on
-	DB      string // SQLite database path
-	Logger  *slog.Logger
+	// Profiles lists the profile names for MethodProfiles.
+	Profiles func() []string
+	Socket   string // unix socket to listen on
+	DB       string // SQLite database path
+	Logger   *slog.Logger
 }
 
 // Daemon runs one agent process per profile and multiplexes each
@@ -340,6 +342,7 @@ func (d *Daemon) serve(c net.Conn) {
 		MethodReload:   v.reload,
 		MethodShutdown: v.stopDaemon,
 		MethodWatch:    v.watch,
+		MethodProfiles: v.profiles,
 	} {
 		if err := v.conn.RegisterExtensionRequest(method, h); err != nil {
 			d.log.Error("register extension", "method", method, "err", err)
