@@ -61,7 +61,11 @@ func (a *fakeAgent) NewSession(context.Context, acp.NewSessionRequest) (acp.NewS
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.n++
-	return acp.NewSessionResponse{SessionId: acp.SessionId(fmt.Sprintf("s%d-%d", os.Getpid(), a.n))}, nil
+	model := acp.SessionConfigOptionCategoryModel
+	return acp.NewSessionResponse{
+		SessionId:     acp.SessionId(fmt.Sprintf("s%d-%d", os.Getpid(), a.n)),
+		ConfigOptions: []acp.SessionConfigOption{{Select: &acp.SessionConfigOptionSelect{Id: "model", Name: os.Getenv(fakeAgentEnv), Category: &model, CurrentValue: "m", Options: acp.SessionConfigSelectOptions{Ungrouped: &acp.SessionConfigSelectOptionsUngrouped{{Value: "m", Name: "m"}}}}}},
+	}, nil
 }
 
 func (a *fakeAgent) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
@@ -494,7 +498,15 @@ func TestProfilesShareDaemon(t *testing.T) {
 	if got := strings.Join(c.seen(), "\n"); got != "user: hi\nagent: echo hi" {
 		t.Fatalf("replay before load response: %q", got)
 	}
-	raw, err := Request(ctx, socket, MethodProfiles, map[string]any{})
+	// Each profile offers the options of its own last new session.
+	raw, err := b.conn.SendExtensionRequest(ctx, MethodOptions, map[string]any{})
+	if err != nil || !strings.Contains(string(raw), `"name":"two"`) {
+		t.Fatalf("options of two: %s %v", raw, err)
+	}
+	if raw, err := a.conn.SendExtensionRequest(ctx, MethodOptions, map[string]any{}); err != nil || string(raw) != `{"configOptions":[]}` {
+		t.Fatalf("options of one before a session: %s %v", raw, err)
+	}
+	raw, err = Request(ctx, socket, MethodProfiles, map[string]any{})
 	if err != nil || !strings.Contains(string(raw), `"default":"one"`) {
 		t.Fatalf("profiles: %s %v", raw, err)
 	}

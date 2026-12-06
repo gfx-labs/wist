@@ -343,6 +343,7 @@ func (d *Daemon) serve(c net.Conn) {
 		MethodShutdown: v.stopDaemon,
 		MethodWatch:    v.watch,
 		MethodProfiles: v.profiles,
+		MethodOptions:  v.options,
 	} {
 		if err := v.conn.RegisterExtensionRequest(method, h); err != nil {
 			d.log.Error("register extension", "method", method, "err", err)

@@ -50,6 +50,9 @@ type UI struct {
 	lastSession    string
 	title          string
 	options        []acp.SessionConfigOption
+	// pendingOptions are option values picked before the window has a
+	// session, set on the session the first prompt creates.
+	pendingOptions []acp.SetSessionConfigOptionRequest
 	modeID         string
 	commands       []acp.AvailableCommand
 	plan           []acp.PlanEntry
@@ -296,7 +299,9 @@ func (u *UI) connect(ctx context.Context, resume acp.SessionId, prompt string, a
 		}
 	}
 	// Without a resume the window starts no session until it needs one, so
-	// opening and quitting wist stores nothing.
+	// opening and quitting wist stores nothing. The options a session of
+	// this profile last offered let the pickers work before then.
+	u.fetchOptionTemplate()
 	if prompt != "" {
 		if aside && resume != "" {
 			u.post(func(u *UI) { u.askAside(prompt) })
@@ -328,17 +333,72 @@ func (u *UI) reloadAgent() {
 	}
 }
 
+// fetchOptionTemplate shows the profile's last offered config options
+// while the window has no session. It runs off the UI goroutine.
+func (u *UI) fetchOptionTemplate() {
+	raw, err := u.conn.SendExtensionRequest(u.ctx, daemon.MethodOptions, map[string]any{})
+	if err != nil {
+		return // an older daemon; the pickers wait for the session
+	}
+	var r struct {
+		ConfigOptions []acp.SessionConfigOption `json:"configOptions"`
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		return
+	}
+	u.post(func(u *UI) {
+		if u.session == "" && u.options == nil {
+			u.options = r.ConfigOptions
+		}
+	})
+}
+
+// createSession creates a session and sets the options picked before it
+// existed. It runs off the UI goroutine.
+func (u *UI) createSession(pending []acp.SetSessionConfigOptionRequest) (acp.NewSessionResponse, error) {
+	resp, err := u.conn.NewSession(u.ctx, acp.NewSessionRequest{Cwd: u.opts.Cwd, McpServers: []acp.McpServer{}})
+	if err != nil {
+		return resp, fmt.Errorf("new session: %w", agent.AuthError(err, u.init))
+	}
+	for _, req := range pending {
+		var id acp.SessionConfigId
+		switch {
+		case req.ValueId != nil:
+			req.ValueId.SessionId, id = resp.SessionId, req.ValueId.ConfigId
+		case req.Boolean != nil:
+			req.Boolean.SessionId, id = resp.SessionId, req.Boolean.ConfigId
+		}
+		set, err := u.conn.SetSessionConfigOption(u.ctx, req)
+		if err != nil {
+			return resp, fmt.Errorf("set %s on the new session: %w", id, err)
+		}
+		resp.ConfigOptions = set.ConfigOptions
+	}
+	return resp, nil
+}
+
 // newSession and loadSession run off the UI goroutine.
 func (u *UI) newSession() {
-	resp, err := u.conn.NewSession(u.ctx, acp.NewSessionRequest{Cwd: u.opts.Cwd, McpServers: []acp.McpServer{}})
+	done := make(chan []acp.SetSessionConfigOptionRequest)
+	u.post(func(u *UI) { done <- u.takePendingOptions() })
+	resp, err := u.createSession(<-done)
 	u.post(func(u *UI) {
-		if err != nil {
-			u.errorf("new session: %v", agent.AuthError(err, u.init))
-			return
+		if resp.SessionId != "" {
+			u.adoptSession(resp)
+			u.info(fmt.Sprintf("new session %s in %s", resp.SessionId, u.opts.Cwd))
 		}
-		u.adoptSession(resp)
-		u.info(fmt.Sprintf("new session %s in %s", resp.SessionId, u.opts.Cwd))
+		if err != nil {
+			u.errorf("%v", err)
+		}
 	})
+}
+
+// takePendingOptions returns and clears the options picked before the
+// session existed.
+func (u *UI) takePendingOptions() []acp.SetSessionConfigOptionRequest {
+	p := u.pendingOptions
+	u.pendingOptions = nil
+	return p
 }
 
 // adoptSession switches to a freshly created session and takes its
@@ -604,16 +664,20 @@ func (u *UI) newSessionTurn(text, shown string) {
 	u.scroll = 0
 	u.lastStop = ""
 	prompt := u.promptBlocks(text)
+	pending := u.takePendingOptions()
 	go func() {
-		resp, err := u.conn.NewSession(u.ctx, acp.NewSessionRequest{Cwd: u.opts.Cwd, McpServers: []acp.McpServer{}})
+		resp, err := u.createSession(pending)
 		u.post(func(u *UI) {
+			if resp.SessionId != "" {
+				u.adoptSession(resp)
+				u.addBlock(&block{kind: kindUser, text: shown})
+			}
 			if err != nil {
+				// A prompt is not sent with options other than the ones picked.
 				u.busy = false
-				u.errorf("new session: %v", agent.AuthError(err, u.init))
+				u.errorf("%v", err)
 				return
 			}
-			u.adoptSession(resp)
-			u.addBlock(&block{kind: kindUser, text: shown})
 			u.sendPrompt(resp.SessionId, prompt)
 		})
 	}()
@@ -794,6 +858,10 @@ func currentName(s *acp.SessionConfigOptionSelect) string {
 
 func (u *UI) setOption(id acp.SessionConfigId, value acp.SessionConfigValueId) {
 	sid := u.session
+	if sid == "" {
+		u.holdOption(id, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{ConfigId: id, Value: value}}, string(value))
+		return
+	}
 	go func() {
 		resp, err := u.conn.SetSessionConfigOption(u.ctx, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{
 			SessionId: sid, ConfigId: id, Value: value,
@@ -811,6 +879,10 @@ func (u *UI) setOption(id acp.SessionConfigId, value acp.SessionConfigValueId) {
 
 func (u *UI) setBool(id acp.SessionConfigId, value bool) {
 	sid := u.session
+	if sid == "" {
+		u.holdOption(id, acp.SetSessionConfigOptionRequest{Boolean: &acp.SetSessionConfigOptionBoolean{ConfigId: id, Value: value}}, fmt.Sprint(value))
+		return
+	}
 	go func() {
 		resp, err := u.conn.SetSessionConfigOption(u.ctx, acp.SetSessionConfigOptionRequest{Boolean: &acp.SetSessionConfigOptionBoolean{
 			SessionId: sid, ConfigId: id, Value: value,
@@ -826,12 +898,30 @@ func (u *UI) setBool(id acp.SessionConfigId, value bool) {
 	}()
 }
 
+// holdOption keeps an option picked before the window has a session, for
+// the session the first prompt creates, and shows it as current.
+func (u *UI) holdOption(id acp.SessionConfigId, req acp.SetSessionConfigOptionRequest, shown string) {
+	u.pendingOptions = slices.DeleteFunc(u.pendingOptions, func(r acp.SetSessionConfigOptionRequest) bool {
+		return r.ValueId != nil && r.ValueId.ConfigId == id || r.Boolean != nil && r.Boolean.ConfigId == id
+	})
+	u.pendingOptions = append(u.pendingOptions, req)
+	for _, o := range u.options {
+		switch {
+		case o.Select != nil && o.Select.Id == id && req.ValueId != nil:
+			o.Select.CurrentValue = req.ValueId.Value
+		case o.Boolean != nil && o.Boolean.Id == id && req.Boolean != nil:
+			o.Boolean.CurrentValue = req.Boolean.Value
+		}
+	}
+	u.notify(fmt.Sprintf("%s → %s (for the session your first prompt starts)", id, shown))
+}
+
 // noOption reports that an option is unavailable. A window without a
 // session has no options yet, because the agent sends them with the
 // session the first prompt creates.
 func (u *UI) noOption(what string) {
 	if u.session == "" {
-		u.notify("the " + what + " is picked once the first prompt starts the session")
+		u.notify("no " + what + " choices yet: this profile has not started a session in this daemon")
 		return
 	}
 	u.notify("the agent offers no " + what + " option")

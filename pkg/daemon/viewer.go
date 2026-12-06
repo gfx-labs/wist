@@ -24,6 +24,11 @@ const (
 	// MethodProfiles lists the profile names and the default profile:
 	// {"profiles": ["agy", "towa"], "default": "towa"}.
 	MethodProfiles = "_wist/profiles"
+	// MethodOptions returns the config options the connection's profile
+	// last offered for a session, {"configOptions": [...]}, so a client
+	// can pick values before it creates a session. Apply them with
+	// session/set_config_option once the session exists.
+	MethodOptions = "_wist/options"
 	// MethodWatch subscribes the connection to MethodSessionChanged.
 	MethodWatch = "_wist/watch"
 	// MethodSessionChanged is a notification carrying a StoredSession
@@ -172,6 +177,9 @@ func (v *viewer) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.N
 	s.profile, s.up, s.config, s.modes = v.profile, up, resp.ConfigOptions, resp.Modes
 	d.attachLocked(s, v)
 	d.mu.Unlock()
+	if err := d.store.SaveOptions(d.ctx, v.profile, resp.ConfigOptions, true); err != nil {
+		d.log.Warn("store options", "profile", v.profile, "err", err)
+	}
 	return resp, nil
 }
 
@@ -275,6 +283,9 @@ func (d *Daemon) ensureLive(ctx context.Context, s *session, profile string, mcp
 		return err
 	}
 	s.profile, s.up, s.cwd, s.config, s.modes = profile, up, cwd, resp.ConfigOptions, resp.Modes
+	if err := d.store.SaveOptions(d.ctx, profile, resp.ConfigOptions, false); err != nil {
+		d.log.Warn("store options", "profile", profile, "err", err)
+	}
 	if err := d.store.Touch(d.ctx, s.id, cwd, profile); err != nil {
 		d.log.Warn("store session", "session", s.id, "err", err)
 	}
@@ -540,6 +551,17 @@ func (v *viewer) profiles(context.Context, string, jsontext.Value) (any, *acp.Re
 		names = v.d.opts.Profiles()
 	}
 	return map[string]any{"profiles": names, "default": def.Name}, nil
+}
+
+func (v *viewer) options(ctx context.Context, _ string, _ jsontext.Value) (any, *acp.RequestError) {
+	opts, err := v.d.store.Options(ctx, v.profile)
+	if err != nil {
+		return nil, acp.NewInternalError(map[string]any{"error": err.Error()})
+	}
+	if opts == nil {
+		opts = []acp.SessionConfigOption{}
+	}
+	return map[string]any{"configOptions": opts}, nil
 }
 
 func (v *viewer) watch(context.Context, string, jsontext.Value) (any, *acp.RequestError) {
