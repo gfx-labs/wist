@@ -11,51 +11,33 @@ import (
 	"os"
 
 	acp "github.com/gfx-labs/go-acp"
+	"github.com/gfx-labs/wist/pkg/agent"
 	"github.com/gfx-labs/wist/pkg/config"
 	"github.com/gfx-labs/wist/pkg/daemon"
 )
 
 // Options holds the command line settings for one wist session.
 type Options struct {
-	Towa     string   // agent binary (towa unless Agent is set)
-	Agent    string   // registry agent id; empty means towa
-	Args     []string // full argument list for the agent process
-	PassArgs []string // the user's extra agent args, forwarded to child windows
-	AgentSet bool     // the agent was chosen on the command line
-	Socket   string   // daemon socket
-	// TowaSocket is a towa daemon socket the wist daemon connects to;
-	// empty runs towa as the daemon's child.
-	TowaSocket string
-	Cwd        string // session working directory
-	CwdSet     bool   // Cwd was given on the command line
-	Resume     string // session to load instead of starting one: id, title or part of a title
-	Title      string // title for the window's first session
-	Log        string // file that receives the agent's stderr
-	Prompt     string // prompt sent as soon as the window is ready
-	Btw        bool   // Prompt is a side question asked in a forked session (--resume)
-	NoMouse    bool   // leave the mouse to the terminal
-	Theme      string // theme preset overriding the config
+	Profile agent.Profile // agent profile this window uses
+	Socket  string        // daemon socket
+	Cwd     string        // session working directory
+	CwdSet  bool          // Cwd was given on the command line
+	Resume  string        // session to load instead of starting one: id, title or part of a title
+	Title   string        // title for the window's first session
+	Prompt  string        // prompt sent as soon as the window is ready
+	Btw     bool          // Prompt is a side question asked in a forked session (--resume)
+	NoMouse bool          // leave the mouse to the terminal
+	Theme   string        // theme preset overriding the config
 }
 
-// DaemonArgs are the wist arguments that start a daemon running the agent
-// o describes.
-func (o Options) DaemonArgs() []string {
-	args := []string{"daemon", "--socket", o.Socket, "--log", o.Log}
-	if o.TowaSocket != "" {
-		args = append(args, "--towa-socket", o.TowaSocket)
-	}
-	if o.Agent != "" {
-		args = append(args, "--agent", o.Agent)
-	} else {
-		args = append(args, "--towa", o.Towa)
-	}
-	return append(append(args, "--"), o.Args...)
+// DaemonArgs are the wist arguments that start a daemon on socket.
+func DaemonArgs(socket string) []string {
+	return []string{"daemon", "--socket", socket}
 }
 
 // Run connects to the daemon on o.Socket, starting it when none is
-// running, and runs the terminal UI until the user quits. A running
-// daemon keeps its agent: the agent options only apply to a daemon this
-// call starts.
+// running, and runs the terminal UI until the user quits. The daemon
+// starts the agent of o.Profile when no other client uses it yet.
 func Run(o Options, cfg config.Config) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -63,7 +45,7 @@ func Run(o Options, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
-	conn, spawned, err := daemon.Dial(ctx, o.Socket, append([]string{self}, o.DaemonArgs()...))
+	conn, _, err := daemon.Dial(ctx, o.Socket, append([]string{self}, DaemonArgs(o.Socket)...))
 	if err != nil {
 		return fmt.Errorf("connect to daemon %s: %w", o.Socket, err)
 	}
@@ -72,9 +54,6 @@ func Run(o Options, cfg config.Config) error {
 	ui, err := newUI(o, cfg)
 	if err != nil {
 		return err
-	}
-	if o.AgentSet && !spawned {
-		ui.info("the daemon on " + o.Socket + " was already running, so its agent is used and the agent flags are ignored (restart it with: wist daemon stop)")
 	}
 	ui.conn = startConn(ctx, conn, ui)
 	ui.reload = func(sid acp.SessionId) {
@@ -99,7 +78,10 @@ func Run(o Options, cfg config.Config) error {
 		runErr = ui.reexec()
 	}
 	if ui.lastSession != "" {
-		fmt.Printf("session %s\nresume with: wist --resume %s\n", ui.lastSession, ui.lastSession)
+		fmt.Printf("session %s\n", ui.lastSession)
+		if ui.init.AgentCapabilities.LoadSession {
+			fmt.Printf("resume with: %s\n", shellJoin(append([]string{"wist"}, ui.childArgs("--resume", ui.lastSession)...)))
+		}
 	}
 	return runErr
 }

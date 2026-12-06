@@ -3,20 +3,26 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	"github.com/gfx-labs/wist/pkg/agent"
 	"github.com/gfx-labs/wist/pkg/notify"
 	"go.yaml.in/yaml/v3"
 )
 
 // Config is ~/.config/wist/config.yaml (config.yml is also accepted).
 //
-//	towa: towa
-//	towa_args: ["--models=claude:max/claude-opus-5-5"]
-//	towa_socket: /run/user/1000/towa.sock  # connect to a towa daemon, starting it when absent
-//	agent: towa              # or a registry id such as gemini
+//	profile: towa            # default profile (towa unless set)
+//	profiles:                # towa and agy are built in; entries here replace or add
+//	  towa:
+//	    command: [towa, "--models=claude:max/claude-opus-5-5"]
+//	    towa_socket: /run/user/1000/towa.sock  # connect to a towa daemon, starting it when absent
+//	  agy:
+//	    command: [agy, acp]
 //	spawn_hook: "tmux split-window -h {cmd}"
 //	input_mode: vim         # or emacs (default)
 //	tool_output: hidden     # or preview (default) or full
@@ -27,18 +33,45 @@ import (
 //	  model_picker: ctrl+g
 //	  theme_picker: [f2, alt+t]
 type Config struct {
-	Towa       string              // path of the towa binary
-	TowaArgs   []string            // default towa arguments
-	TowaSocket string              // towa daemon socket to connect to, started when absent
-	Agent      string              // default registry agent id
-	SpawnHook  string              // shell command that opens {cmd} in a new pane
-	Theme      string              // theme preset name
-	Notify     string              // auto, off, desktop or terminal
-	InputMode  string              // emacs or vim
-	ToolOutput string              // hidden, preview or full
-	Colors     map[string]string   // theme color overrides
-	Keys       map[string][]string // key bindings by action name
-	Warnings   []string            // problems found while loading
+	Profile    string                   // default profile name
+	Profiles   map[string]agent.Profile // agent profiles by name, built-ins included
+	SpawnHook  string                   // shell command that opens {cmd} in a new pane
+	Theme      string                   // theme preset name
+	Notify     string                   // auto, off, desktop or terminal
+	InputMode  string                   // emacs or vim
+	ToolOutput string                   // hidden, preview or full
+	Colors     map[string]string        // theme color overrides
+	Keys       map[string][]string      // key bindings by action name
+	Warnings   []string                 // problems found while loading
+}
+
+// DefaultProfile is the profile used when neither the config nor the
+// command line names one.
+const DefaultProfile = "towa"
+
+// builtinProfiles run towa and the Antigravity CLI over ACP (agy acp).
+func builtinProfiles() map[string]agent.Profile {
+	return map[string]agent.Profile{
+		"towa": {Name: "towa", Command: []string{"towa"}},
+		"agy":  {Name: "agy", Command: []string{"agy", "acp"}},
+	}
+}
+
+// Lookup returns the named profile, or the default profile when name is
+// empty.
+func (c Config) Lookup(name string) (agent.Profile, error) {
+	if name == "" {
+		name = c.Profile
+	}
+	if name == "" {
+		name = DefaultProfile
+	}
+	p, ok := c.Profiles[name]
+	if !ok {
+		names := slices.Sorted(maps.Keys(c.Profiles))
+		return p, fmt.Errorf("unknown profile %q (have: %s)", name, strings.Join(names, ", "))
+	}
+	return p, p.Validate()
 }
 
 func dir() string {
@@ -67,9 +100,9 @@ func Load() Config {
 	b, err := os.ReadFile(p)
 	if err != nil {
 		if toml := filepath.Join(dir(), "config.toml"); fileExists(toml) {
-			return Config{Warnings: []string{"config: " + toml + " is no longer read, convert it to " + p}}
+			return Config{Profiles: builtinProfiles(), Warnings: []string{"config: " + toml + " is no longer read, convert it to " + p}}
 		}
-		return Config{}
+		return Config{Profiles: builtinProfiles()}
 	}
 	c, err := parse(b)
 	if err != nil {
@@ -99,7 +132,7 @@ func strs(n *yaml.Node) ([]string, error) {
 }
 
 func parse(b []byte) (Config, error) {
-	c := Config{Colors: map[string]string{}, Keys: map[string][]string{}}
+	c := Config{Profiles: builtinProfiles(), Colors: map[string]string{}, Keys: map[string][]string{}}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(b, &doc); err != nil {
 		return c, err
@@ -117,6 +150,18 @@ func parse(b []byte) (Config, error) {
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		kn, v := root.Content[i], root.Content[i+1]
 		k := kn.Value
+		if k == "profiles" {
+			if v.Kind != yaml.MappingNode {
+				warn(v, "profiles must be a mapping of profile names")
+				continue
+			}
+			for j := 0; j+1 < len(v.Content); j += 2 {
+				if p, ok := parseProfile(v.Content[j].Value, v.Content[j+1], warn); ok {
+					c.Profiles[p.Name] = p
+				}
+			}
+			continue
+		}
 		if k == "theme" && v.Kind == yaml.MappingNode {
 			for j := 0; j+1 < len(v.Content); j += 2 {
 				tk, tv := v.Content[j].Value, v.Content[j+1]
@@ -148,14 +193,10 @@ func parse(b []byte) (Config, error) {
 		}
 		one := strings.Join(vals, " ")
 		switch k {
-		case "towa":
-			c.Towa = one
-		case "towa_args":
-			c.TowaArgs = vals
-		case "towa_socket":
-			c.TowaSocket = one
-		case "agent":
-			c.Agent = one
+		case "profile":
+			c.Profile = one
+		case "towa", "towa_args", "towa_socket", "agent", "agent_command":
+			warn(kn, "%q was replaced by profiles (see wist --help)", k)
 		case "spawn_hook":
 			c.SpawnHook = one
 		case "theme":
@@ -182,7 +223,49 @@ func parse(b []byte) (Config, error) {
 			warn(kn, "unknown key %q", k)
 		}
 	}
+	if _, ok := c.Profiles[c.Profile]; c.Profile != "" && !ok {
+		warn(root, "profile %q is not defined", c.Profile)
+	}
 	return c, nil
+}
+
+// parseProfile reads one entry of profiles: {command: [...], towa_socket: path}.
+func parseProfile(name string, n *yaml.Node, warn func(*yaml.Node, string, ...any)) (agent.Profile, bool) {
+	p := agent.Profile{Name: name}
+	if name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
+		warn(n, "invalid profile name %q", name)
+		return p, false
+	}
+	if n.Kind != yaml.MappingNode {
+		warn(n, "profile %q must be a mapping", name)
+		return p, false
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i].Value, n.Content[i+1]
+		switch k {
+		case "command":
+			if v.Kind != yaml.SequenceNode {
+				warn(v, "profile %q: command must be a list of strings", name)
+				return p, false
+			}
+			for _, arg := range v.Content {
+				if arg.Kind != yaml.ScalarNode || arg.Tag != "!!str" {
+					warn(arg, "profile %q: command must contain only strings", name)
+					return p, false
+				}
+				p.Command = append(p.Command, arg.Value)
+			}
+		case "towa_socket":
+			p.TowaSocket = v.Value
+		default:
+			warn(n.Content[i], "profile %q: unknown key %q", name, k)
+		}
+	}
+	if err := p.Validate(); err != nil {
+		warn(n, "%v", err)
+		return p, false
+	}
+	return p, true
 }
 
 // --- themes -------------------------------------------------------------

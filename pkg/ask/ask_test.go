@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	acp "github.com/gfx-labs/go-acp"
-	"github.com/gfx-labs/wist/pkg/config"
 )
 
 func TestBuildPrompt(t *testing.T) {
@@ -36,7 +35,7 @@ func TestBuildPrompt(t *testing.T) {
 
 func prep(t *testing.T, f Flags, stdin string, piped bool) (Options, error) {
 	t.Helper()
-	return Prepare(f, config.Config{}, strings.NewReader(stdin), piped)
+	return Prepare(f, strings.NewReader(stdin), piped)
 }
 
 func TestPreparePrompt(t *testing.T) {
@@ -50,7 +49,7 @@ func TestPreparePrompt(t *testing.T) {
 		t.Fatalf("tty stdin: %q %v", o.Prompt, err)
 	}
 	o, err = prep(t, Flags{}, "only stdin", false)
-	if err != nil || o.Prompt != "only stdin" || o.Bin != "towa" {
+	if err != nil || o.Prompt != "only stdin" {
 		t.Fatalf("no args reads stdin: %+v %v", o, err)
 	}
 }
@@ -71,8 +70,8 @@ func TestPrepareUsageErrors(t *testing.T) {
 			t.Errorf("%+v: err = %v, want UsageError/exit 2", f, err)
 		}
 	}
-	o, err := prep(t, Flags{Auto: true, TowaArgs: "--a --b", Args: x}, "", false)
-	if err != nil || o.Mode != "auto" || len(o.Args) != 2 {
+	o, err := prep(t, Flags{Auto: true, Args: x}, "", false)
+	if err != nil || o.Mode != "auto" {
 		t.Fatalf("good flags: %+v %v", o, err)
 	}
 }

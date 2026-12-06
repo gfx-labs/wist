@@ -1,8 +1,8 @@
 # wist
 
-wist is a terminal UI for [towa](https://github.com/gfx-labs/towa), built with [tcell](https://github.com/gdamore/tcell). The design takes a lot from [jcode](https://github.com/1jehuang/jcode).
+wist is a terminal UI for ACP agents, built with [tcell](https://github.com/gdamore/tcell). It uses [towa](https://github.com/gfx-labs/towa) by default. The design takes a lot from [jcode](https://github.com/1jehuang/jcode).
 
-wist windows talk the Agent Client Protocol, using [go-acp](https://github.com/gfx-labs/go-acp), to the wist daemon, which runs one `towa` process for all of them (see below). towa's stderr goes to `$XDG_STATE_HOME/wist/towa.log`.
+wist windows talk the Agent Client Protocol, using [go-acp](https://github.com/gfx-labs/go-acp), to the wist daemon, which runs one agent per [profile](#profiles) for all of them (see below). Agent stderr goes to `$XDG_STATE_HOME/wist/<profile>.log` (for example, `towa.log` or `agy.log`).
 
 ```sh
 go install github.com/gfx-labs/wist/cmd/wist@latest
@@ -11,22 +11,55 @@ wist --resume <session-id>            # load a stored session
 wist --resume 'fix the parser'        # ... or find it by title (see sessions below)
 wist --title 'fix the parser'         # title the session this window starts
 wist -p "fix the failing test"        # send a first prompt right away
-wist -- --models=codex:pro/gpt-6.2-sol   # anything after -- goes to towa
+wist --profile agy                    # use another agent profile (also -P, $WIST_PROFILE)
 wist ask "explain this repository"    # one prompt, no UI (see below)
 wist sessions -w 'gfx-labs'           # stored sessions, filtered by workdir (see below)
-wist agents                           # list ACP registry agents
-wist daemon stop                      # stop the daemon and its agent
+wist profiles                         # list agent profiles
+wist daemon stop                      # stop the daemon and its agents
 wist --help                           # all flags; wist ask --help for ask
 ```
 
+## profiles
+
+A profile names an ACP agent command. Two are built in:
+
+| Profile | Command |
+| --- | --- |
+| `towa` (default) | `towa` |
+| `agy` | `agy acp` |
+
+Choose one with `--profile` (`-P`, or `$WIST_PROFILE`) on `wist`, `wist ask` and `wist sessions`. One daemon serves every profile at once: it starts a profile's agent the first time a window uses it, so a towa window and an agy window share the daemon, its session store and search. A session belongs to the profile that created it. `wist sessions` and the session picker list the current profile's sessions, and resuming another profile's session fails with the owning profile's name. `/profiles` opens another profile in a new pane.
+
+Profiles live in `~/.config/wist/config.yaml`. An entry replaces the built-in profile of the same name or adds a new one. `command` is the executable and its arguments, run without a shell. `towa_socket` connects to a towa daemon on that socket, starting `<command> serve` there when nothing listens.
+
+```yaml
+profile: towa          # default profile
+profiles:
+  towa:
+    command: [towa, "--models=claude:max/claude-opus-5-5"]
+  opus-shared:
+    command: [towa]
+    towa_socket: /run/user/1000/towa.sock
+  agy:
+    command: [agy, acp]
+```
+
+The older `agent`, `agent_command`, `towa`, `towa_args` and `towa_socket` keys and the `--agent`, `--agent-command`, `--towa*` flags were removed. wist warns about the old keys at startup. The daemon reads profiles from the config each time an agent starts, so `/reload-agent` applies an edited profile without restarting the daemon.
+
+### Google Antigravity
+
+Install the [Antigravity CLI](https://antigravity.google/docs/cli/acp/), make sure `agy` is on `PATH`, and sign in outside wist with `agy acp --login` (or an interactive `agy` session). Then run `wist --profile agy`. The profile runs the local CLI as `agy acp`, which uses your existing Antigravity sign-in and settings. wist does not handle or store the credentials. For agents offering ACP authentication, `/auth` lists the methods and calls `authenticate` for the one you choose.
+
+Session listing and loading, fork, rename, archive, and delete depend on what the agent advertises. The config and model pickers need options supplied by the session.
+
 ## wist daemon
 
-The first wist window starts the daemon in the background, and later windows connect to it. The daemon runs one agent process and serves ACP on a unix socket: `--socket`, else `$WIST_SOCKET`, else `$XDG_RUNTIME_DIR/wist/daemon.sock`. Pass `--socket` or set `WIST_SOCKET` to run a separate daemon.
+The first wist window starts the daemon in the background, and later windows connect to it. The daemon runs one agent process per profile in use and serves ACP on a unix socket: `--socket`, else `$WIST_SOCKET`, else `$XDG_RUNTIME_DIR/wist/daemon.sock`. Pass `--socket` or set `WIST_SOCKET` to run a separate daemon.
 
 - A turn keeps running when the window that started it closes. `wist --resume <id or title>` attaches again.
 - Several windows can open one session. Each one sees the others' prompts and output, prompts run in the order they arrive, and a permission request goes to every window, where the first answer wins.
 - Every session's updates are stored in SQLite (`$XDG_STATE_HOME/wist/daemon.db`), so attaching replays from the daemon instead of from the agent. Messages are indexed for full text search.
-- The agent flags (`--towa`, `--agent`, `--towa-args`, args after `--`) take effect only when they start the daemon. A window that finds a daemon already running uses its agent and says so. Run `wist daemon stop` to restart with other flags.
+- A client names its profile in `initialize` with `{"_meta": {"wist/profile": "agy"}}`; without it the daemon uses the default profile (`wist daemon --profile`, else the config's). `_wist/reload` restarts that connection's profile's agent. `_wist/sessions` rows carry a `profile` field.
 - Other ACP clients, such as a web UI, connect to the same socket. Besides ACP, the daemon answers `_wist/sessions` (stored sessions with busy state and viewer count), `_wist/search` (`{"query": "...", "limit": n, "sessionId": "..."}`, sessionId optional), `_wist/reload`, `_wist/shutdown` and `_wist/watch`, after which the connection gets a `_wist/session` notification whenever a session's title, busy state, viewers or pending permission requests change.
 - `wist daemon` runs it in the foreground and logs to stderr. When a window starts it, the log is `$XDG_STATE_HOME/wist/daemon.log`.
 
@@ -42,7 +75,7 @@ wist sessions --json | jq -r '.[].session_id'
 wist sessions --archived only              # archived sessions only
 ```
 
-`--workdir`/`-w` takes a Go regular expression matched against the session's working directory, unanchored, so `-w wist` matches any path containing `wist`. `--title`/`-t` does the same for the title, ignoring case. `--archived` is `exclude` (default), `include` or `only` and needs an agent that advertises the archive capability. `--json` prints `session_id`, `cwd`, `updated_at`, `title` and `archived` fields. `--towa`, `--agent`, `--towa-args` and `--log` describe the daemon's agent, like the other commands, and only apply to a daemon this call starts. `--timeout` (default 30s) bounds the whole listing.
+`--workdir`/`-w` takes a Go regular expression matched against the session's working directory, unanchored, so `-w wist` matches any path containing `wist`. `--title`/`-t` does the same for the title, ignoring case. `--archived` is `exclude` (default), `include` or `only`. `include` and `only` need an agent that advertises the archive capability. `--json` prints `session_id`, `cwd`, `updated_at`, `title` and `archived` fields. `--profile` picks the profile whose sessions are listed. `--timeout` (default 30s) bounds the whole listing.
 
 Exit status: `0` listing succeeded (also when nothing matched), `1` the daemon or its agent failed, `2` a bad flag, regular expression or `--archived` value.
 
@@ -91,7 +124,7 @@ stdout receives the assistant's raw markdown as it streams. stderr receives prog
 
 Exit status: `0` when the turn ends with `end_turn`; `1` for any failure (agent error, agent exit, `--timeout`, or any other stop reason such as `refusal`, `max_tokens` or `cancelled`); `2` for usage mistakes (unknown flag, empty prompt, `--no-save` with `--resume`, a bad `--model`/`--mode` value, an unreadable `--image`). Ctrl+C sends `session/cancel`, waits briefly and exits `130` (`143` on SIGTERM); an interrupted `--json` run writes no result.
 
-Flags: `--resume <id|title|last>` (a title resolves as in [session titles](#session-titles); several matches are an error that lists them), `--no-save` (deletes the session after the run via `session/delete`; if the agent cannot delete sessions it is kept and a note goes to stderr), `--model <value>` (a value, name, or unique suffix of the agent's model option; a wrong value lists the choices), `--mode`/`--permission-mode ask|auto` with `--ask`/`--auto` shorthands, `--image <path>`, `--system <text>` (replaces the system prompt; needs the agent's `systemPrompt.mode.override` capability), `--timeout <dur>` (overall wall clock), `--cwd`, `--agent`, `--towa`, `--towa-args`, `--log`.
+Flags: `--resume <id|title|last>` (a title resolves as in [session titles](#session-titles); several matches are an error that lists them), `--no-save` (deletes the session after the run via `session/delete`; if the agent cannot delete sessions it is kept and a note goes to stderr), `--model <value>` (a value, name, or unique suffix of the agent's model option; a wrong value lists the choices), `--mode`/`--permission-mode ask|auto` with `--ask`/`--auto` shorthands, `--image <path>`, `--system <text>` (replaces the system prompt; needs the agent's `systemPrompt.mode.override` capability), `--timeout <dur>` (overall wall clock), `--cwd`, `--profile`, `--log`. `wist ask` starts the profile's agent itself rather than going through the daemon.
 
 Permissions: when the agent asks (for example in `--ask` mode) and both stdin and stderr are a terminal without `--json`/`--quiet`, wist prompts on stderr and reads the answer from `/dev/tty` (`y`, `a`, `n` or an option number). `--prompt-permissions` allows that prompt with `--json`/`--quiet`. Otherwise the request is rejected (the agent's reject-once option) and stderr says so. Agent stderr goes to the same log as the UI.
 
@@ -119,12 +152,14 @@ Permissions: when the agent asks (for example in `--ask` mode) and both stdin an
 - `/btw <question>` forks the session and asks the question in a new tmux pane. `/split` and `/split new` open a fork or a fresh session in a new pane
 - `/stats` and the status bar show files and lines changed this session
 - `/reload` restarts the wist window in place and resumes its session, so a newly installed wist binary and changes to `config.yaml` take effect. A running turn keeps going in the daemon and is attached again. The daemon keeps running its old binary; run `wist daemon stop` to restart it
-- `/reload-agent` restarts the daemon's agent process and loads the current session again, so a change to the agent's config (its model list, for example) takes effect without leaving wist
+- `/reload-agent` restarts the daemon's agent process for this window's profile and loads the current session again, so a change to the agent's config (its model list, for example) takes effect without leaving wist
 - `~/.config/wist/config.yaml` (or `config.yml`; `config.toml` is no longer read): theme presets (dark, light, catppuccin-mocha, gruvbox, tokyonight, terminal, xresources; also `wist --theme NAME`), colors, remappable keys with conflict warnings, `spawn_hook`. `/theme`, `/keys`
 
   ```yaml
-  towa_args: ["--models=claude:max/claude-opus-5-5"]
-  agent: towa
+  profile: towa
+  profiles:
+    towa:
+      command: [towa, "--models=claude:max/claude-opus-5-5"]
   spawn_hook: "tmux split-window -h {cmd}"
   notify: auto
   input_mode: vim   # or emacs (default)
@@ -139,7 +174,7 @@ Permissions: when the agent asks (for example in `--ask` mode) and both stdin an
 
   - `terminal`: only ANSI colors 0-15 and the terminal's default fg/bg, so it follows your terminal palette.
   - `xresources`: reads `xrdb -query` (500ms timeout), else parses `~/.Xresources` then `~/.Xdefaults` directly (works on Wayland; handles `!` comments, `#define`, `#include "file"`; `URxvt*color4` beats `*color4`). `WIST_XRESOURCES=path` overrides. Mapping: accent=color4, green=color2, red=color1, yellow=color3, user=color5, cyan=color6, dim=color8, text=foreground, code/panel/selection/diff backgrounds blended from background; missing keys fall back to `dark`.
-- other ACP agents from the [ACP registry](https://github.com/agentclientprotocol/registry): `wist agents`, `wist --agent <id>`, `/agents`
+- several agents in one daemon through [profiles](#profiles): `wist --profile agy`, `/profiles`
 - a status bar with the model, a context meter, cost and the last turn's tokens
 - fuzzy pickers for the model (`ctrl+g`), sessions (`ctrl+s`), history (`ctrl+r`) and `/config`
 - `shift+tab` cycles the permission mode (auto/ask)

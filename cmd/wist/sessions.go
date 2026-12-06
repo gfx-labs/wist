@@ -7,11 +7,9 @@ import (
 	"io"
 	"os"
 	"regexp"
-	"strings"
 	"text/tabwriter"
 	"time"
 
-	"github.com/gfx-labs/wist/pkg/agent"
 	"github.com/gfx-labs/wist/pkg/ask"
 	"github.com/gfx-labs/wist/pkg/config"
 	"github.com/gfx-labs/wist/pkg/sessions"
@@ -23,8 +21,8 @@ import (
 // sessionsHelp is the long description of `wist sessions`.
 const sessionsHelp = `List the stored sessions the daemon's agent reports, newest first, with
 their id, title and working directory. The listing goes through the wist
-daemon on --socket, which is started when none is running; the agent flags
-only apply to a daemon this command starts. It covers sessions of every
+daemon on --socket, which is started when none is running, and covers
+the sessions of one profile (--profile, else the configured default). It covers sessions of every
 working directory; --workdir narrows it to the ones whose directory matches
 a Go regular expression, and --title to the ones whose title matches one
 (ignoring case). Pass an id or title to wist --resume or wist ask --resume
@@ -33,32 +31,24 @@ to continue one.`
 func sessionsCommand(cfg config.Config) *cli.Command {
 	var (
 		o       sessions.Options
-		dopt    tui.Options
-		extra   string
 		timeout time.Duration
 		jsonOut bool
 	)
-	defTowa := cfg.Towa
-	if defTowa == "" {
-		defTowa = "towa"
-	}
 	return &cli.Command{
-		Name:         "sessions",
-		Usage:        "list stored sessions, optionally filtered by working directory or title",
-		UsageText:    "wist sessions [flags]",
-		Description:  sessionsHelp,
-		OnUsageError: usageError,
+		Name:                      "sessions",
+		Usage:                     "list stored sessions, optionally filtered by working directory or title",
+		UsageText:                 "wist sessions [flags]",
+		Description:               sessionsHelp,
+		OnUsageError:              usageError,
+		DisableSliceFlagSeparator: true,
 		Flags: []cli.Flag{
+			profileFlag(),
 			&cli.StringFlag{Name: "workdir", Aliases: []string{"w"}, Value: "", Usage: "only sessions whose working directory matches this regular expression"},
 			&cli.StringFlag{Name: "title", Aliases: []string{"t"}, Value: "", Usage: "only sessions whose title matches this regular expression, ignoring case"},
 			&cli.StringFlag{Name: "archived", Value: "exclude", Usage: "archived sessions to list: exclude, include or only"},
 			&cli.BoolFlag{Name: "json", Destination: &jsonOut, Usage: "print a JSON array instead of a table"},
 			&cli.DurationFlag{Name: "timeout", Value: 30 * time.Second, Destination: &timeout, Usage: "overall time limit for reaching the daemon and listing"},
-			socketFlag(&dopt.Socket),
-			&cli.StringFlag{Name: "towa", Value: defTowa, Destination: &dopt.Towa, Usage: "path of the towa binary the daemon runs"},
-			&cli.StringFlag{Name: "agent", Value: cfg.Agent, Destination: &dopt.Agent, Usage: "agent the daemon runs instead of towa"},
-			&cli.StringFlag{Name: "towa-args", Destination: &extra, Usage: "extra arguments for the daemon's agent, split on spaces"},
-			&cli.StringFlag{Name: "log", Destination: &dopt.Log, Usage: "file that receives the daemon's agent stderr"},
+			socketFlag(&o.Socket),
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			workdir, err := compileFilter("workdir", cmd.String("workdir"))
@@ -76,7 +66,16 @@ func sessionsCommand(cfg config.Config) *cli.Command {
 				fmt.Fprintf(os.Stderr, "wist sessions: --archived: %q is not exclude, include or only\n", o.Archived)
 				return cli.Exit("", ask.ExitUsage)
 			}
-			finishSessions(&o, &dopt, extra, cfg)
+			p, err := selectProfile(cmd, cfg)
+			if err != nil {
+				return err
+			}
+			o.Profile = p.Name
+			self, err := os.Executable()
+			if err != nil {
+				return cli.Exit("wist sessions: locate executable: "+err.Error(), ask.ExitFailure)
+			}
+			o.Daemon = append([]string{self}, tui.DaemonArgs(o.Socket)...)
 			return cli.Exit("", runSessions(ctx, o, workdir, title, jsonOut, timeout))
 		},
 	}
@@ -102,28 +101,6 @@ func validArchived(v string) bool {
 		return true
 	}
 	return false
-}
-
-// finishSessions fills the daemon and agent defaults the way wist does, and
-// with them the arguments that start a daemon for the listing.
-func finishSessions(o *sessions.Options, dopt *tui.Options, extra string, cfg config.Config) {
-	if dopt.Agent == "towa" {
-		dopt.Agent = ""
-	}
-	if extra != "" {
-		dopt.Args = strings.Fields(extra)
-	} else if dopt.Agent == "" {
-		dopt.Args = append([]string{}, cfg.TowaArgs...)
-	}
-	if dopt.Log == "" {
-		dopt.Log = agent.DefaultLog(dopt.Agent)
-	}
-	self, err := os.Executable()
-	if err != nil {
-		self = "wist"
-	}
-	o.Socket = dopt.Socket
-	o.Daemon = append([]string{self}, dopt.DaemonArgs()...)
 }
 
 // runSessions lists, filters and prints the sessions; it returns the exit

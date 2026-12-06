@@ -12,6 +12,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	acp "github.com/gfx-labs/go-acp"
+	"github.com/gfx-labs/wist/pkg/agent"
 	"github.com/gfx-labs/wist/pkg/editor"
 )
 
@@ -150,6 +151,7 @@ var localCommands = []localCmd{
 	{"model", "pick the model"},
 	{"mode", "pick the permission mode"},
 	{"config", "show and change session options"},
+	{"auth", "show sign-in instructions or choose an authentication method"},
 	{"clear", "clear the screen (the session keeps its history)"},
 	{"compact", "ask towa to compact the context"},
 	{"cancel", "interrupt the running turn"},
@@ -172,10 +174,10 @@ var localCommands = []localCmd{
 	{"suspend", "suspend wist to the shell (fg resumes)"},
 	{"keys", "list key bindings"},
 	{"vim", "toggle vim keys in the input"},
-	{"agents", "pick an agent from the ACP registry"},
+	{"profiles", "open another agent profile in a new pane"},
 	{"cwd", "show the working directory"},
 	{"info", "show session details"},
-	{"log", "show where towa's log is"},
+	{"log", "show where the agent's log is"},
 	{"reload", "restart this window, picking up a new wist binary and config"},
 	{"reload-agent", "restart the agent and reload its config"},
 	{"quit", "exit"},
@@ -597,19 +599,29 @@ func (u *UI) localCommand(text string) bool {
 	switch name {
 	case "help", "?":
 		u.addBlock(&block{kind: kindAgent, text: helpText(u)})
+	case "auth":
+		u.pickAuth()
 	case "new":
+		if !u.connected || u.authenticating {
+			u.info("wait for the agent to connect or finish authenticating")
+			return true
+		}
 		if u.busy {
 			u.notify("wait for the turn to end first")
 			return true
 		}
 		go u.newSession()
 	case "resume", "sessions", "load":
+		if !u.init.AgentCapabilities.LoadSession {
+			u.info("the agent cannot load sessions")
+			return true
+		}
 		if arg != "" {
 			if u.busy {
 				u.notify("wait for the turn to end first")
 				return true
 			}
-			go u.resumeRef(arg)
+			go u.resumeRef(arg, u.init)
 		} else {
 			u.pickSession()
 		}
@@ -711,14 +723,14 @@ func (u *UI) localCommand(text string) bool {
 		on := u.ed.Mode() == editor.ModeOff
 		u.ed.SetVim(on)
 		u.notify(fmt.Sprintf("vim keys: %v", on))
-	case "agents", "agent":
-		u.pickAgent()
+	case "profiles", "profile":
+		u.pickProfile()
 	case "cwd":
 		u.info(u.opts.Cwd)
 	case "info":
 		u.info(u.sessionInfo())
 	case "log":
-		u.info("towa stderr goes to " + u.opts.Log)
+		u.info("agent stderr goes to " + agent.DefaultLog(u.opts.Profile.Name))
 	case "reload":
 		u.reloadWindow()
 	case "reload-agent":
@@ -782,7 +794,7 @@ func helpText(u *UI) string {
 		{"ctrl+w/u/k/y", "kill word/line, yank"},
 		{"/vim", "vim keys: esc for normal mode, i/a/o to insert, u and ctrl+r undo and redo"},
 		{"@path", "attach a file"},
-		{"session picker", "ctrl+d delete, ctrl+a archive, ctrl+r rename"},
+		{"session picker", "edit actions are shown when the agent supports them"},
 	} {
 		fmt.Fprintf(&b, "| %s | %s |\n", k[0], k[1])
 	}
@@ -791,7 +803,7 @@ func helpText(u *UI) string {
 		fmt.Fprintf(&b, "- `/%s` %s\n", c.name, c.desc)
 	}
 	if len(u.commands) > 0 {
-		b.WriteString("\n## towa commands\n\n")
+		b.WriteString("\n## agent commands\n\n")
 		for _, c := range u.commands {
 			fmt.Fprintf(&b, "- `/%s` %s\n", c.Name, c.Description)
 		}

@@ -10,13 +10,15 @@ import (
 	"time"
 
 	acp "github.com/gfx-labs/go-acp"
+	"github.com/gfx-labs/wist/pkg/agent"
 	"github.com/gfx-labs/wist/pkg/daemon"
 )
 
 // Options describes how to reach the daemon for a listing.
 type Options struct {
-	Socket string   // daemon socket
-	Daemon []string // argv that starts the daemon when none listens
+	Socket  string   // daemon socket
+	Daemon  []string // argv that starts the daemon when none listens
+	Profile string   // profile whose sessions to list; "" is the daemon's default
 	// Archived selects the archive state to report: "exclude" (also the
 	// empty string), "include" or "only".
 	Archived string
@@ -74,6 +76,7 @@ func List(ctx context.Context, o Options) ([]Session, error) {
 	var init acp.InitializeResponse
 	err = call(func(c context.Context) (err error) {
 		init, err = conn.Initialize(c, acp.InitializeRequest{
+			Meta:            map[string]any{daemon.ProfileMeta: o.Profile},
 			ProtocolVersion: acp.ProtocolVersionNumber,
 			ClientInfo:      &acp.Implementation{Name: "wist", Title: &title, Version: "0.1.0"},
 		})
@@ -89,10 +92,7 @@ func List(ctx context.Context, o Options) ([]Session, error) {
 	req := acp.ListSessionsRequest{}
 	switch o.Archived {
 	case "", "exclude":
-		if o.Archived != "" {
-			if caps.Archive == nil {
-				return nil, fmt.Errorf("--archived: this agent cannot list archived sessions")
-			}
+		if o.Archived != "" && caps.Archive != nil {
 			req.Archived = new(acp.SessionArchiveFilterExclude)
 		}
 	case "include", "only":
@@ -112,7 +112,7 @@ func List(ctx context.Context, o Options) ([]Session, error) {
 		return resp, err
 	}, req)
 	if err != nil {
-		return nil, fmt.Errorf("list sessions: %w", err)
+		return nil, fmt.Errorf("list sessions: %w", agent.AuthError(err, init))
 	}
 	out := make([]Session, 0, len(all))
 	for _, s := range all {

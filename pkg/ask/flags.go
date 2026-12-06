@@ -7,9 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/gfx-labs/wist/pkg/agent"
-	"github.com/gfx-labs/wist/pkg/config"
 )
 
 // Exit codes of wist ask.
@@ -30,7 +27,8 @@ func (e *UsageError) Error() string { return e.Msg }
 const Help = `Run one prompt against the agent without the terminal UI and exit.
 The prompt comes from the arguments, from stdin when there are none, or
 both (arguments, a blank line, then stdin) when stdin is piped. Every
-argument after -- is prompt text, so agent arguments go in --towa-args.
+argument after -- is prompt text; agent arguments belong in a profile's
+command. wist ask runs the profile's agent itself, not through the daemon.
 
 stdout gets the assistant's raw markdown as it streams; stderr gets tool
 calls, plan updates, notices and usage.
@@ -42,7 +40,6 @@ SIGTERM).`
 // Flags are the raw command line values that Prepare turns into Options.
 type Flags struct {
 	Options            // fields set directly from flags
-	TowaArgs  string   // --towa-args, split on spaces
 	Ask, Auto bool     // --ask, --auto shorthands
 	Args      []string // positional prompt arguments
 }
@@ -50,14 +47,8 @@ type Flags struct {
 // Prepare validates f, assembles the prompt (reading stdin when it is
 // piped or there are no arguments) and fills defaults. Mistakes are
 // *UsageError.
-func Prepare(f Flags, cfg config.Config, stdin io.Reader, stdinPiped bool) (Options, error) {
+func Prepare(f Flags, stdin io.Reader, stdinPiped bool) (Options, error) {
 	o := f.Options
-	if o.Bin == "" {
-		o.Bin = cfg.Towa
-		if o.Bin == "" {
-			o.Bin = "towa"
-		}
-	}
 	if f.Ask && f.Auto {
 		return o, &UsageError{"--ask and --auto conflict"}
 	}
@@ -91,22 +82,9 @@ func Prepare(f Flags, cfg config.Config, stdin io.Reader, stdinPiped bool) (Opti
 	if strings.TrimSpace(o.Prompt) == "" {
 		return o, &UsageError{"empty prompt"}
 	}
-	if o.Agent == "towa" {
-		o.Agent = ""
-	}
-	if f.TowaArgs != "" {
-		o.Args = strings.Fields(f.TowaArgs)
-	} else if o.Agent == "" {
-		o.Args = append([]string{}, cfg.TowaArgs...)
-	}
-	if o.Cwd == "" {
-		o.Cwd, _ = os.Getwd()
-	}
-	if abs, err := filepath.Abs(o.Cwd); err == nil {
-		o.Cwd = abs
-	}
-	if o.Log == "" {
-		o.Log = agent.DefaultLog(o.Agent)
+	o.Cwd, err = filepath.Abs(o.Cwd)
+	if err != nil {
+		return o, fmt.Errorf("working directory: %w", err)
 	}
 	if v := os.Getenv("NO_COLOR"); v != "" || os.Getenv("TERM") == "dumb" {
 		o.NoColor = true

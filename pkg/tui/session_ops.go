@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	acp "github.com/gfx-labs/go-acp"
+	"github.com/gfx-labs/wist/pkg/agent"
 	"github.com/gfx-labs/wist/pkg/sessions"
 )
 
@@ -107,6 +108,10 @@ func (u *UI) needIdle() bool {
 // fork copies the current session and calls done with the new id on the
 // UI goroutine.
 func (u *UI) fork(done func(id acp.SessionId)) {
+	if caps := u.init.AgentCapabilities; caps.SessionCapabilities.Fork == nil || !caps.LoadSession {
+		u.info("this agent does not support forking and loading sessions")
+		return
+	}
 	sid, cwd := u.session, u.opts.Cwd
 	go func() {
 		resp, err := u.conn.UnstableForkSession(u.ctx, acp.UnstableForkSessionRequest{
@@ -131,8 +136,9 @@ func (u *UI) forkSession() {
 	u.fork(func(id acp.SessionId) {
 		u.prevSession = from
 		go func() {
-			u.loadSession(id)
-			u.post(func(u *UI) { u.info(fmt.Sprintf("forked from %s (/back returns)", from)) })
+			if u.loadSession(id) {
+				u.post(func(u *UI) { u.info(fmt.Sprintf("forked from %s (/back returns)", from)) })
+			}
 		}()
 	})
 }
@@ -140,24 +146,32 @@ func (u *UI) forkSession() {
 // resumeRef loads the session ref names: its id, its title or part of its
 // title, in any working directory. Several matches open a picker of them.
 // It runs off the UI goroutine.
-func (u *UI) resumeRef(ref string) {
+func (u *UI) resumeRef(ref string, init acp.InitializeResponse) bool {
+	if init.AgentCapabilities.SessionCapabilities.List == nil {
+		return u.loadSession(acp.SessionId(ref))
+	}
 	all, err := sessions.ListAll(u.ctx, u.conn.ListSessions, acp.ListSessionsRequest{})
+	if err != nil {
+		// A direct id can still work if the listing fails.
+		u.post(func(u *UI) { u.errorf("list sessions: %v", agent.AuthError(err, init)) })
+	}
 	found := sessions.Find(all, ref)
 	switch {
 	case err != nil || len(found) == 0:
 		// Not listed (or no listing): it may still be an id the agent
 		// loads, such as an archived session's. The load reports a miss.
-		u.loadSession(acp.SessionId(ref))
+		return u.loadSession(acp.SessionId(ref))
 	case len(found) == 1:
-		u.attachSession(found[0])
+		return u.attachSession(found[0])
 	default:
 		u.showSessions(fmt.Sprintf("%d sessions match %q", len(found), ref), found, true)
+		return false
 	}
 }
 
 // attachSession loads s, moving the window to the session's working
 // directory unless --cwd chose one. It runs off the UI goroutine.
-func (u *UI) attachSession(s acp.SessionInfo) {
+func (u *UI) attachSession(s acp.SessionInfo) bool {
 	done := make(chan struct{})
 	u.post(func(u *UI) {
 		if s.Cwd != "" && s.Cwd != u.opts.Cwd && !u.opts.CwdSet {
@@ -165,8 +179,12 @@ func (u *UI) attachSession(s acp.SessionInfo) {
 		}
 		close(done)
 	})
-	<-done
-	u.loadSession(s.SessionId)
+	select {
+	case <-done:
+		return u.loadSession(s.SessionId)
+	case <-u.ctx.Done():
+		return false
+	}
 }
 
 // applyPendingTitle gives the session just created or loaded the title
@@ -179,6 +197,10 @@ func (u *UI) applyPendingTitle() {
 }
 
 func (u *UI) renameSession(id acp.SessionId, title string) {
+	if u.init.AgentCapabilities.SessionCapabilities.Title == nil {
+		u.info("this agent does not support setting session titles")
+		return
+	}
 	if title == "" {
 		u.notify("usage: /rename <title>")
 		return
@@ -206,6 +228,10 @@ func (u *UI) renameSession(id acp.SessionId, title string) {
 }
 
 func (u *UI) archiveSession(id acp.SessionId) {
+	if u.init.AgentCapabilities.SessionCapabilities.Archive == nil {
+		u.info("this agent does not support archiving sessions")
+		return
+	}
 	go func() {
 		_, err := u.conn.UnstableArchiveSession(u.ctx, acp.UnstableArchiveSessionRequest{SessionId: acp.UnstableSessionId(id)})
 		u.post(func(u *UI) {
@@ -223,6 +249,10 @@ func (u *UI) archiveSession(id acp.SessionId) {
 
 // confirmDelete asks yes/no in a picker before deleting.
 func (u *UI) confirmDelete(id acp.SessionId, label string) {
+	if u.init.AgentCapabilities.SessionCapabilities.Delete == nil {
+		u.info("this agent does not support deleting sessions")
+		return
+	}
 	items := []pickItem{{label: "no, keep it", value: "no"}, {label: "yes, delete " + label, value: "yes"}}
 	u.openPicker("delete session "+label+"?", items, 0, func(it pickItem) {
 		if it.value != "yes" {
@@ -251,20 +281,11 @@ func (u *UI) confirmDelete(id acp.SessionId, label string) {
 // in another process.
 func (u *UI) childArgs(extra ...string) []string {
 	o := u.opts
-	args := []string{"--cwd", o.Cwd, "--socket", o.Socket}
-	if o.Agent != "" {
-		args = append(args, "--agent", o.Agent)
-	} else if o.Towa != "" && o.Towa != "towa" {
-		args = append(args, "--towa", o.Towa)
-	}
+	args := []string{"--cwd", o.Cwd, "--socket", o.Socket, "--profile", o.Profile.Name}
 	if o.NoMouse {
 		args = append(args, "--no-mouse")
 	}
-	args = append(args, extra...)
-	if len(o.PassArgs) > 0 {
-		args = append(append(args, "--"), o.PassArgs...)
-	}
-	return args
+	return append(args, extra...)
 }
 
 func shellQuote(s string) string {
@@ -388,7 +409,9 @@ func (u *UI) btw(question string) {
 		}
 		u.prevSession = from
 		go func() {
-			u.loadSession(id)
+			if !u.loadSession(id) {
+				return
+			}
 			u.post(func(u *UI) {
 				u.info(fmt.Sprintf("side session forked from %s · /back returns", from))
 				u.askAside(question)

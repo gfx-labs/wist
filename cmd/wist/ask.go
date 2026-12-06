@@ -17,10 +17,6 @@ import (
 
 func askCommand(cfg config.Config) *cli.Command {
 	var f ask.Flags
-	defTowa := cfg.Towa
-	if defTowa == "" {
-		defTowa = "towa"
-	}
 	return &cli.Command{
 		Name:         "ask",
 		Usage:        "run one prompt without the terminal UI and exit",
@@ -28,12 +24,9 @@ func askCommand(cfg config.Config) *cli.Command {
 		Description:  ask.Help,
 		OnUsageError: usageError,
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "towa", Value: defTowa, Destination: &f.Bin, Usage: "path of the towa binary"},
-			&cli.StringFlag{Name: "agent", Value: cfg.Agent, Destination: &f.Agent, Usage: "run this ACP registry agent instead of towa"},
-			&cli.StringFlag{Name: "towa-args", Destination: &f.TowaArgs, Usage: "extra arguments for the agent, split on spaces"},
-			&cli.StringFlag{Name: "towa-socket", Value: cfg.TowaSocket, Destination: &f.Socket, Usage: "connect to the towa daemon on this unix socket, starting towa serve on it when none listens"},
+			profileFlag(),
 			&cli.StringFlag{Name: "cwd", Destination: &f.Cwd, Usage: "working directory of the session (default: current directory)"},
-			&cli.StringFlag{Name: "log", Destination: &f.Log, Usage: "file that receives the agent's stderr (default: $XDG_STATE_HOME/wist/towa.log)"},
+			&cli.StringFlag{Name: "log", Destination: &f.Log, Usage: "agent stderr (default: $XDG_STATE_HOME/wist/<agent>.log)"},
 			&cli.StringFlag{Name: "resume", Destination: &f.Resume, Usage: "continue the session with this id, title or part of a title, or \"last\" for the latest one in cwd"},
 			&cli.BoolFlag{Name: "no-save", Destination: &f.NoSave, Usage: "do not keep the session (deleted after the run)"},
 			&cli.StringFlag{Name: "model", Destination: &f.Model, Usage: "model for this run (value or name of the agent's model option)"},
@@ -50,16 +43,21 @@ func askCommand(cfg config.Config) *cli.Command {
 		},
 		DisableSliceFlagSeparator: true,
 		Action: func(ctx context.Context, cmd *cli.Command) error {
+			p, err := selectProfile(cmd, cfg)
+			if err != nil {
+				return err
+			}
+			f.Options.Options = p.Options(f.Cwd, f.Log)
 			f.Args = cmd.Args().Slice()
-			return cli.Exit("", runAsk(ctx, f, cfg))
+			return cli.Exit("", runAsk(ctx, f))
 		},
 	}
 }
 
 // runAsk runs `wist ask` and returns the exit status.
-func runAsk(ctx context.Context, f ask.Flags, cfg config.Config) int {
+func runAsk(ctx context.Context, f ask.Flags) int {
 	piped := !term.IsTerminal(int(os.Stdin.Fd()))
-	o, err := ask.Prepare(f, cfg, os.Stdin, piped)
+	o, err := ask.Prepare(f, os.Stdin, piped)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "wist ask:", err)
 		return ask.ExitCode("", err)

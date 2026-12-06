@@ -5,39 +5,47 @@ import (
 	"io"
 	"testing"
 
+	"github.com/gfx-labs/wist/pkg/agent"
 	"github.com/gfx-labs/wist/pkg/config"
-	"github.com/gfx-labs/wist/pkg/tui"
 	"github.com/urfave/cli/v3"
 )
 
-// TestRootArgs checks the root command keeps the old flag semantics:
-// flags before --, everything after -- goes to the agent.
-func TestRootArgs(t *testing.T) {
-	cfg := config.Config{TowaArgs: []string{"--default"}}
-	cmd := rootCommand(cfg)
-	var got tui.Options
-	var extraSeen string
-	cmd.Writer, cmd.ErrWriter = io.Discard, io.Discard
-	cmd.Action = func(_ context.Context, c *cli.Command) error {
-		got = tui.Options{Towa: c.String("towa"), Resume: c.String("resume"), Prompt: c.String("p")}
-		extraSeen = c.String("towa-args")
-		finishOptions(&got, extraSeen, c.Args().Slice(), cfg)
-		return nil
+// TestProfileFlag checks every command takes --profile, falls back to
+// the configured default, and rejects an unknown profile or stray agent
+// arguments with a usage error.
+func TestProfileFlag(t *testing.T) {
+	cfg := config.Config{Profile: "agy", Profiles: map[string]agent.Profile{
+		"towa": {Name: "towa", Command: []string{"towa"}},
+		"agy":  {Name: "agy", Command: []string{"agy", "acp"}},
+	}}
+	for _, tc := range []struct {
+		argv []string
+		want string
+	}{{nil, "agy"}, {[]string{"--profile=towa"}, "towa"}, {[]string{"-P", "towa"}, "towa"}} {
+		cmd := rootCommand(cfg)
+		var got agent.Profile
+		cmd.Action = func(_ context.Context, cmd *cli.Command) (err error) {
+			got, err = selectProfile(cmd, cfg)
+			return err
+		}
+		if err := cmd.Run(t.Context(), append([]string{"wist"}, tc.argv...)); err != nil || got.Name != tc.want {
+			t.Errorf("%q: got %q, %v", tc.argv, got.Name, err)
+		}
 	}
-	if err := cmd.Run(context.Background(), []string{"wist", "--resume", "abc", "-p", "hi", "--", "--models=x", "-v"}); err != nil {
-		t.Fatal(err)
-	}
-	if got.Resume != "abc" || got.Prompt != "hi" || len(got.Args) != 2 || got.Args[0] != "--models=x" || got.Args[1] != "-v" {
-		t.Fatalf("got %+v", got)
-	}
-	cmd = rootCommand(cfg)
-	cmd.Action = func(_ context.Context, c *cli.Command) error {
-		got = tui.Options{}
-		finishOptions(&got, "", c.Args().Slice(), cfg)
-		return nil
-	}
-	if err := cmd.Run(context.Background(), []string{"wist"}); err != nil || len(got.Args) != 1 || got.Args[0] != "--default" {
-		t.Fatalf("default towa args: %+v %v", got, err)
+	for _, argv := range [][]string{
+		{"wist", "--profile=gemini"},
+		{"wist", "ask", "--profile=gemini", "hi"},
+		{"wist", "sessions", "--profile=gemini"},
+		{"wist", "daemon", "--profile=gemini"},
+		{"wist", "--", "--models=x"},
+		{"wist", "--agent=gemini"},
+	} {
+		cmd := rootCommand(cfg)
+		cmd.Writer, cmd.ErrWriter = io.Discard, io.Discard
+		err := cmd.Run(t.Context(), argv)
+		if ec, ok := err.(cli.ExitCoder); !ok || ec.ExitCode() != 2 {
+			t.Errorf("%q: want usage error, got %v", argv, err)
+		}
 	}
 }
 
