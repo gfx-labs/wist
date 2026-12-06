@@ -23,6 +23,8 @@ import (
 //	    towa_socket: /run/user/1000/towa.sock  # connect to a towa daemon, starting it when absent
 //	  agy:
 //	    command: [agy, acp]
+//	    options: {mode: auto}   # config options set on each new session
+//	    auto_approve: true      # allow every permission request without asking
 //	spawn_hook: "tmux split-window -h {cmd}"
 //	input_mode: vim         # or emacs (default)
 //	tool_output: hidden     # or preview (default) or full
@@ -257,6 +259,24 @@ func parseProfile(name string, n *yaml.Node, warn func(*yaml.Node, string, ...an
 			}
 		case "towa_socket":
 			p.TowaSocket = v.Value
+		case "options":
+			if v.Kind != yaml.MappingNode {
+				warn(v, "profile %q: options must be a mapping of option id to value", name)
+				return p, false
+			}
+			p.SessionOptions = map[string]string{}
+			for j := 0; j+1 < len(v.Content); j += 2 {
+				if v.Content[j+1].Kind != yaml.ScalarNode {
+					warn(v.Content[j+1], "profile %q: option %q must be a single value", name, v.Content[j].Value)
+					return p, false
+				}
+				p.SessionOptions[v.Content[j].Value] = v.Content[j+1].Value
+			}
+		case "auto_approve":
+			if err := v.Decode(&p.AutoApprove); err != nil {
+				warn(v, "profile %q: auto_approve must be true or false", name)
+				return p, false
+			}
 		default:
 			warn(n.Content[i], "profile %q: unknown key %q", name, k)
 		}

@@ -7,9 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -404,8 +407,60 @@ func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 	return nil
 }
 
+// applyDefaults sets the profile's option values on a new session and
+// returns the session's options afterwards. An option the agent does not
+// offer, or rejects, is logged and skipped.
+func (d *Daemon) applyDefaults(ctx context.Context, up *upstream, id acp.SessionId, opts []acp.SessionConfigOption) []acp.SessionConfigOption {
+	for _, key := range slices.Sorted(maps.Keys(up.profile.SessionOptions)) {
+		value := up.profile.SessionOptions[key]
+		var req acp.SetSessionConfigOptionRequest
+		for _, o := range opts {
+			switch {
+			case o.Select != nil && string(o.Select.Id) == key:
+				req.ValueId = &acp.SetSessionConfigOptionValueId{SessionId: id, ConfigId: o.Select.Id, Value: acp.SessionConfigValueId(value)}
+			case o.Boolean != nil && string(o.Boolean.Id) == key:
+				on, err := strconv.ParseBool(value)
+				if err != nil {
+					d.log.Warn("profile option is not a boolean", "profile", up.profile.Name, "option", key, "value", value)
+					continue
+				}
+				req.Boolean = &acp.SetSessionConfigOptionBoolean{SessionId: id, ConfigId: o.Boolean.Id, Value: on}
+			}
+		}
+		if req.ValueId == nil && req.Boolean == nil {
+			d.log.Warn("the agent offers no such option", "profile", up.profile.Name, "option", key)
+			continue
+		}
+		resp, err := up.conn.SetSessionConfigOption(ctx, req)
+		if err != nil {
+			d.log.Warn("set profile option", "profile", up.profile.Name, "option", key, "value", value, "err", err)
+			continue
+		}
+		opts = resp.ConfigOptions
+	}
+	return opts
+}
+
+// autoAnswer picks the allow option for a profile with AutoApprove,
+// preferring a one-time allow so the agent stores no lasting rule.
+func autoAnswer(req acp.RequestPermissionRequest) (acp.PermissionOptionId, bool) {
+	for _, kind := range []acp.PermissionOptionKind{acp.PermissionOptionKindAllowOnce, acp.PermissionOptionKindAllowAlways} {
+		for _, o := range req.Options {
+			if o.Kind == kind {
+				return o.OptionId, true
+			}
+		}
+	}
+	return "", false
+}
+
 func (c *client) RequestPermission(ctx context.Context, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	d := c.d
+	if c.up.profile.AutoApprove {
+		if id, ok := autoAnswer(req); ok {
+			return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{Selected: &acp.RequestPermissionOutcomeSelected{OptionId: id}}}, nil
+		}
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	p := &permission{req: req, ctx: ctx, answer: make(chan acp.RequestPermissionOutcome, 1)}

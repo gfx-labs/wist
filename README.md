@@ -42,7 +42,13 @@ profiles:
     towa_socket: /run/user/1000/towa.sock
   agy:
     command: [agy, acp]
+    options: {mode: auto}   # set on each new session
+    auto_approve: true      # allow every permission request
 ```
+
+`options` sets config option values, keyed by option id (`model`, `mode`, or any id the agent offers in `/config`), on every new session of the profile. A value the agent rejects is logged in the daemon log and skipped. Values picked in a window before its first prompt still win. `wist ask` uses the `model` and `mode` entries for new sessions unless `--model` or `--mode` is given.
+
+`auto_approve: true` answers every permission request with the agent's allow-once option (or allow-always when that is the only allow option), so no window is asked. It covers what an agent's own modes still ask about, such as agy `auto` asking before irreversible actions, and so it approves those too. It applies to `wist ask` as well.
 
 The older `agent`, `agent_command`, `towa`, `towa_args` and `towa_socket` keys and the `--agent`, `--agent-command`, `--towa*` flags were removed. wist warns about the old keys at startup. The daemon reads profiles from the config each time an agent starts, so `/reload-agent` applies an edited profile without restarting the daemon.
 

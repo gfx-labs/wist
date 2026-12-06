@@ -48,6 +48,17 @@ func askCommand(cfg config.Config) *cli.Command {
 				return err
 			}
 			f.Options.Options = p.Options(f.Cwd, f.Log)
+			f.AutoApprove = p.AutoApprove
+			// A new session takes the profile's model and mode unless a
+			// flag names one; a resumed session keeps its own.
+			if f.Resume == "" {
+				if f.Model == "" {
+					f.Model = p.SessionOptions["model"]
+				}
+				if f.Mode == "" && !f.Ask && !f.Auto {
+					f.Mode = p.SessionOptions["mode"]
+				}
+			}
 			f.Args = cmd.Args().Slice()
 			return cli.Exit("", runAsk(ctx, f))
 		},

@@ -147,8 +147,13 @@ func (a *fakeAgent) ListSessions(context.Context, acp.ListSessionsRequest) (acp.
 func (a *fakeAgent) ResumeSession(context.Context, acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
 	return acp.ResumeSessionResponse{}, nil
 }
-func (a *fakeAgent) SetSessionConfigOption(context.Context, acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
-	return acp.SetSessionConfigOptionResponse{}, nil
+func (a *fakeAgent) SetSessionConfigOption(_ context.Context, p acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
+	model := acp.SessionConfigOptionCategoryModel
+	v := p.ValueId.Value
+	return acp.SetSessionConfigOptionResponse{ConfigOptions: []acp.SessionConfigOption{{Select: &acp.SessionConfigOptionSelect{
+		Id: "model", Name: "set", Category: &model, CurrentValue: v,
+		Options: acp.SessionConfigSelectOptions{Ungrouped: &acp.SessionConfigSelectOptionsUngrouped{{Value: v, Name: string(v)}}},
+	}}}}, nil
 }
 func (a *fakeAgent) SetSessionMode(context.Context, acp.SetSessionModeRequest) (acp.SetSessionModeResponse, error) {
 	return acp.SetSessionModeResponse{}, nil
@@ -226,6 +231,10 @@ func startDaemon(t *testing.T, dir string) (socket string, stop func()) {
 	profiles := map[string]agent.Profile{}
 	for _, name := range []string{"one", "two"} {
 		profiles[name] = agent.Profile{Name: name, Command: []string{"env", fakeAgentEnv + "=" + name, self}}
+	}
+	profiles["auto"] = agent.Profile{
+		Name: "auto", Command: []string{"env", fakeAgentEnv + "=auto", self},
+		SessionOptions: map[string]string{"model": "big"}, AutoApprove: true,
 	}
 	t.Setenv("XDG_STATE_HOME", dir)
 	go func() {
@@ -535,4 +544,30 @@ func TestProfilesShareDaemon(t *testing.T) {
 	if _, err := conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber, Meta: map[string]any{ProfileMeta: "three"}}); err == nil {
 		t.Fatal("unknown profile accepted")
 	}
+}
+
+// TestProfileDefaults checks a profile's options are set on its new
+// sessions and that auto_approve allows a permission request no viewer
+// answers.
+func TestProfileDefaults(t *testing.T) {
+	dir := t.TempDir()
+	socket, stop := startDaemon(t, dir)
+	defer stop()
+	ctx := t.Context()
+
+	v := connectProfile(t, socket, "auto", false)
+	ns, err := v.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ns.ConfigOptions) != 1 || ns.ConfigOptions[0].Select.CurrentValue != "big" {
+		t.Fatalf("new session options: %+v", ns.ConfigOptions)
+	}
+	if _, err := v.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("x")}); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.asked) != 0 {
+		t.Fatal("the viewer was asked despite auto_approve")
+	}
+	v.waitFor(t, "agent: echo x")
 }

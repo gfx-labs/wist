@@ -293,6 +293,11 @@ func (c *client) RequestPermission(ctx context.Context, req acp.RequestPermissio
 	if req.ToolCall.Title != nil && *req.ToolCall.Title != "" {
 		title = *req.ToolCall.Title
 	}
+	if r.o.AutoApprove {
+		if id, ok := PickOption(req.Options, "y"); ok {
+			return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(id)}, nil
+		}
+	}
 	reject := func(why string) (acp.RequestPermissionResponse, error) {
 		r.out.mu.Lock()
 		r.diag(yellow, fmt.Sprintf("permission denied: %s (%s)", title, why))

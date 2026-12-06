@@ -169,6 +169,7 @@ func (v *viewer) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.N
 	if err != nil {
 		return resp, err
 	}
+	resp.ConfigOptions = d.applyDefaults(ctx, up, resp.SessionId, resp.ConfigOptions)
 	if err := d.store.Touch(d.ctx, resp.SessionId, p.Cwd, v.profile); err != nil {
 		d.log.Warn("store session", "session", resp.SessionId, "err", err)
 	}

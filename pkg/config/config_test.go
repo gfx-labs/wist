@@ -14,6 +14,8 @@ profiles:
   work:
     command: [/opt/towa, "--models=a:b", '--x']
     towa_socket: /tmp/towa.sock
+    options: {mode: auto}
+    auto_approve: true
 spawn_hook: "tmux split-window -v {cmd}"
 theme:
   preset: gruvbox
@@ -30,7 +32,7 @@ keys:
 		t.Fatalf("%+v", c)
 	}
 	p, err := c.Lookup("")
-	if err != nil || p.Name != "work" || len(p.Command) != 3 || p.Command[2] != "--x" || p.TowaSocket != "/tmp/towa.sock" {
+	if err != nil || p.Name != "work" || len(p.Command) != 3 || p.Command[2] != "--x" || p.TowaSocket != "/tmp/towa.sock" || p.SessionOptions["mode"] != "auto" || !p.AutoApprove {
 		t.Fatalf("default profile %+v %v", p, err)
 	}
 	if p, err := c.Lookup("agy"); err != nil || len(p.Command) != 2 || p.Command[1] != "acp" {

@@ -36,6 +36,7 @@ type Options struct {
 	Quiet             bool // print no assistant text
 	NoColor           bool // plain stderr
 	PromptPermissions bool // ask for permissions on the terminal even with JSON/Quiet
+	AutoApprove       bool // allow every permission request (the profile's auto_approve)
 
 	Stdout, Stderr io.Writer // default os.Stdout, os.Stderr
 	// TTY overrides terminal detection (tests). nil means detect.

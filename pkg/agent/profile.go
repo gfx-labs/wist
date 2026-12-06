@@ -10,6 +10,12 @@ type Profile struct {
 	// TowaSocket makes the agent a towa daemon on this unix socket:
 	// wist connects to it, starting "<command> serve" there when absent.
 	TowaSocket string
+	// Options are config option values (by option id, such as model or
+	// mode) set on each new session of the profile.
+	SessionOptions map[string]string
+	// AutoApprove answers every permission request with the agent's
+	// allow option instead of asking.
+	AutoApprove bool
 }
 
 // Validate reports a profile that cannot start.
