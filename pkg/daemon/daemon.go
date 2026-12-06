@@ -21,13 +21,16 @@ import (
 
 // Options configures a daemon.
 type Options struct {
-	Agent  agent.Options // the agent process; already resolved
-	Socket string        // unix socket to listen on
-	DB     string        // SQLite database path
-	Logger *slog.Logger
+	// Profile resolves a profile name to its agent, "" naming the default
+	// profile.
+	Profile func(name string) (agent.Profile, error)
+	Socket  string // unix socket to listen on
+	DB      string // SQLite database path
+	Logger  *slog.Logger
 }
 
-// Daemon multiplexes one agent connection between viewers.
+// Daemon runs one agent process per profile and multiplexes each
+// between viewers.
 type Daemon struct {
 	opts  Options
 	store *Store
@@ -37,25 +40,28 @@ type Daemon struct {
 	shutdown context.CancelFunc
 
 	mu       sync.Mutex
-	up       *upstream
+	ups      map[string]*upstream // by profile name
 	sessions map[acp.SessionId]*session
 	watchers map[*viewer]struct{}
 }
 
 // upstream is one agent process and the ACP connection to it.
 type upstream struct {
-	proc   *agent.Process
-	conn   *acp.ClientSideConnection
-	init   acp.InitializeResponse
-	cancel context.CancelFunc
+	profile agent.Profile
+	proc    *agent.Process
+	conn    *acp.ClientSideConnection
+	init    acp.InitializeResponse
+	cancel  context.CancelFunc
 }
 
 // session is the daemon's view of one agent session.
 type session struct {
 	id  acp.SessionId
 	cwd string
+	// profile names the agent the session belongs to.
+	profile string
 	// up is the agent connection the session is loaded in; a session is
-	// live only while up is the daemon's current upstream.
+	// live only while up is its profile's current upstream.
 	up      *upstream
 	config  []acp.SessionConfigOption
 	modes   *acp.SessionModeState
@@ -104,16 +110,12 @@ func Run(ctx context.Context, o Options) error {
 	defer func() { _ = store.Close() }()
 	ctx, shutdown := context.WithCancel(ctx)
 	defer shutdown()
-	d := &Daemon{opts: o, store: store, log: log, ctx: ctx, shutdown: shutdown, sessions: map[acp.SessionId]*session{}, watchers: map[*viewer]struct{}{}}
-	if _, err := d.agent(); err != nil {
-		_ = ln.Close()
-		return err
-	}
+	d := &Daemon{opts: o, store: store, log: log, ctx: ctx, shutdown: shutdown, sessions: map[acp.SessionId]*session{}, watchers: map[*viewer]struct{}{}, ups: map[string]*upstream{}}
 	go func() {
 		<-ctx.Done()
 		_ = ln.Close()
 	}()
-	log.Info("listening", "socket", o.Socket, "agent", o.Agent.Bin)
+	log.Info("listening", "socket", o.Socket)
 	var wg sync.WaitGroup
 	for {
 		c, err := ln.Accept()
@@ -124,45 +126,61 @@ func Run(ctx context.Context, o Options) error {
 	}
 	wg.Wait()
 	d.mu.Lock()
-	up := d.up
-	d.up = nil
+	ups := d.ups
+	d.ups = map[string]*upstream{}
 	d.mu.Unlock()
-	if up != nil {
+	for _, up := range ups {
 		up.stop()
 	}
 	return nil
 }
 
-// agent returns the running agent, starting it when there is none.
-func (d *Daemon) agent() (*upstream, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.up != nil {
-		return d.up, nil
+// resolve returns the profile named name, or the default profile.
+func (d *Daemon) resolve(name string) (agent.Profile, error) {
+	p, err := d.opts.Profile(name)
+	if err != nil {
+		return p, acp.NewInvalidParams(map[string]any{"error": err.Error()})
 	}
-	up, err := d.start()
+	return p, nil
+}
+
+// agent returns the running agent of the profile, starting it when there
+// is none.
+func (d *Daemon) agent(profile string) (*upstream, error) {
+	p, err := d.resolve(profile)
 	if err != nil {
 		return nil, err
 	}
-	d.up = up
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if up := d.ups[p.Name]; up != nil {
+		return up, nil
+	}
+	up, err := d.start(p)
+	if err != nil {
+		return nil, err
+	}
+	d.ups[p.Name] = up
 	return up, nil
 }
 
-func (d *Daemon) start() (*upstream, error) {
+func (d *Daemon) start(p agent.Profile) (*upstream, error) {
 	ctx, cancel := context.WithCancel(d.ctx)
-	proc, err := agent.Start(ctx, d.opts.Agent)
+	o := p.Options("", "")
+	d.log.Info("starting agent", "profile", p.Name, "command", p.Command)
+	proc, err := agent.Start(ctx, o)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	up := &upstream{proc: proc, cancel: cancel}
+	up := &upstream{profile: p, proc: proc, cancel: cancel}
 	up.conn = acp.NewClientSideConnection(&client{d: d, up: up}, proc.Stdin, proc.Stdout, d.log)
 	go func() {
 		err := up.conn.Serve(ctx)
-		d.log.Info("agent connection closed", "err", err)
+		d.log.Info("agent connection closed", "profile", p.Name, "err", err)
 		d.mu.Lock()
-		if d.up == up {
-			d.up = nil
+		if d.ups[p.Name] == up {
+			delete(d.ups, p.Name)
 		}
 		d.mu.Unlock()
 	}()
@@ -181,7 +199,7 @@ func (d *Daemon) start() (*upstream, error) {
 	})
 	if err != nil {
 		up.stop()
-		return nil, fmt.Errorf("initialize agent: %w (log: %s)", err, d.opts.Agent.Log)
+		return nil, fmt.Errorf("initialize agent: %w (log: %s)", err, o.Log)
 	}
 	return up, nil
 }
@@ -191,23 +209,28 @@ func (u *upstream) stop() {
 	u.proc.Stop(2 * time.Second)
 }
 
-// reload restarts the agent so it reads its config again. Viewers load
-// their sessions again afterwards.
-func (d *Daemon) reload() error {
+// reload restarts the profile's agent so it reads its config again.
+// Viewers load their sessions again afterwards.
+func (d *Daemon) reload(profile string) error {
+	p, err := d.resolve(profile)
+	if err != nil {
+		return err
+	}
+	profile = p.Name
 	d.mu.Lock()
 	for _, s := range d.sessions {
-		if s.busy {
+		if s.busy && s.profile == profile {
 			d.mu.Unlock()
 			return fmt.Errorf("a turn is running in session %s", s.id)
 		}
 	}
-	old := d.up
-	d.up = nil
+	old := d.ups[profile]
+	delete(d.ups, profile)
 	d.mu.Unlock()
 	if old != nil {
 		old.stop()
 	}
-	_, err := d.agent()
+	_, err = d.agent(profile)
 	return err
 }
 
@@ -368,6 +391,7 @@ func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	s := d.sessionLocked(n.SessionId, "")
+	s.profile = c.up.profile.Name
 	d.recordLocked(s, n.Update)
 	d.broadcastLocked(s, nil, n.Update)
 	if n.Update.SessionInfoUpdate != nil {

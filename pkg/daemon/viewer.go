@@ -18,7 +18,8 @@ const (
 	MethodSessions = "_wist/sessions"
 	// MethodSearch searches the stored messages: {"query": "...", "limit": n}.
 	MethodSearch = "_wist/search"
-	// MethodReload restarts the agent so it reads its config again.
+	// MethodReload restarts the connection's profile's agent so it reads
+	// its config again.
 	MethodReload = "_wist/reload"
 	// MethodWatch subscribes the connection to MethodSessionChanged.
 	MethodWatch = "_wist/watch"
@@ -49,6 +50,9 @@ type SearchRequest struct {
 type viewer struct {
 	d    *Daemon
 	conn *acp.AgentSideConnection
+	// profile is the profile chosen in initialize; set once, before any
+	// other request.
+	profile string
 
 	// sessions is guarded by d.mu.
 	sessions map[acp.SessionId]*session
@@ -109,8 +113,19 @@ func (v *viewer) pump() {
 	}
 }
 
-func (v *viewer) Initialize(context.Context, acp.InitializeRequest) (acp.InitializeResponse, error) {
-	up, err := v.d.agent()
+// ProfileMeta is the _meta key of initialize that names the profile the
+// connection uses: {"_meta": {"wist/profile": "agy"}}. Without it the
+// connection uses the default profile.
+const ProfileMeta = "wist/profile"
+
+func (v *viewer) Initialize(_ context.Context, p acp.InitializeRequest) (acp.InitializeResponse, error) {
+	name, _ := p.Meta[ProfileMeta].(string)
+	prof, err := v.d.resolve(name)
+	if err != nil {
+		return acp.InitializeResponse{}, err
+	}
+	v.profile = prof.Name
+	up, err := v.d.agent(v.profile)
 	if err != nil {
 		return acp.InitializeResponse{}, err
 	}
@@ -118,7 +133,7 @@ func (v *viewer) Initialize(context.Context, acp.InitializeRequest) (acp.Initial
 }
 
 func (v *viewer) Authenticate(ctx context.Context, p acp.AuthenticateRequest) (acp.AuthenticateResponse, error) {
-	up, err := v.d.agent()
+	up, err := v.d.agent(v.profile)
 	if err != nil {
 		return acp.AuthenticateResponse{}, err
 	}
@@ -126,7 +141,7 @@ func (v *viewer) Authenticate(ctx context.Context, p acp.AuthenticateRequest) (a
 }
 
 func (v *viewer) Logout(ctx context.Context, p acp.LogoutRequest) (acp.LogoutResponse, error) {
-	up, err := v.d.agent()
+	up, err := v.d.agent(v.profile)
 	if err != nil {
 		return acp.LogoutResponse{}, err
 	}
@@ -135,7 +150,7 @@ func (v *viewer) Logout(ctx context.Context, p acp.LogoutRequest) (acp.LogoutRes
 
 func (v *viewer) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.NewSessionResponse, error) {
 	d := v.d
-	up, err := d.agent()
+	up, err := d.agent(v.profile)
 	if err != nil {
 		return acp.NewSessionResponse{}, err
 	}
@@ -143,12 +158,12 @@ func (v *viewer) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.N
 	if err != nil {
 		return resp, err
 	}
-	if err := d.store.Touch(d.ctx, resp.SessionId, p.Cwd); err != nil {
+	if err := d.store.Touch(d.ctx, resp.SessionId, p.Cwd, v.profile); err != nil {
 		d.log.Warn("store session", "session", resp.SessionId, "err", err)
 	}
 	d.mu.Lock()
 	s := d.sessionLocked(resp.SessionId, p.Cwd)
-	s.up, s.config, s.modes = up, resp.ConfigOptions, resp.Modes
+	s.profile, s.up, s.config, s.modes = v.profile, up, resp.ConfigOptions, resp.Modes
 	d.attachLocked(s, v)
 	d.mu.Unlock()
 	return resp, nil
@@ -162,7 +177,7 @@ func (v *viewer) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 	d.mu.Lock()
 	s := d.sessionLocked(p.SessionId, p.Cwd)
 	d.mu.Unlock()
-	if err := d.ensureLive(ctx, s, p.McpServers); err != nil {
+	if err := d.ensureLive(ctx, s, v.profile, p.McpServers); err != nil {
 		return acp.LoadSessionResponse{}, err
 	}
 	d.mu.Lock()
@@ -180,10 +195,26 @@ func (v *viewer) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 // ensureLive loads s in the current agent when it is not loaded there,
 // replacing its stored updates with the agent's replay. Viewers already
 // attached see none of the replay: they have the transcript.
-func (d *Daemon) ensureLive(ctx context.Context, s *session, mcp []acp.McpServer) error {
+//
+// A session belongs to the profile that created it; profile is the
+// caller's, and a session of another profile is not found.
+func (d *Daemon) ensureLive(ctx context.Context, s *session, profile string, mcp []acp.McpServer) error {
 	s.load.Lock()
 	defer s.load.Unlock()
-	up, err := d.agent()
+	d.mu.Lock()
+	owner := s.profile
+	d.mu.Unlock()
+	if owner == "" {
+		row, err := d.store.Session(ctx, s.id)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		owner = row.Profile
+	}
+	if owner != "" && owner != profile {
+		return acp.NewResourceNotFound(map[string]any{"sessionId": s.id, "error": fmt.Sprintf("session belongs to profile %q, not %q", owner, profile)})
+	}
+	up, err := d.agent(profile)
 	if err != nil {
 		return err
 	}
@@ -224,8 +255,8 @@ func (d *Daemon) ensureLive(ctx context.Context, s *session, mcp []acp.McpServer
 	if err != nil {
 		return err
 	}
-	s.up, s.cwd, s.config, s.modes = up, cwd, resp.ConfigOptions, resp.Modes
-	if err := d.store.Touch(d.ctx, s.id, cwd); err != nil {
+	s.profile, s.up, s.cwd, s.config, s.modes = profile, up, cwd, resp.ConfigOptions, resp.Modes
+	if err := d.store.Touch(d.ctx, s.id, cwd, profile); err != nil {
 		d.log.Warn("store session", "session", s.id, "err", err)
 	}
 	return nil
@@ -233,7 +264,7 @@ func (d *Daemon) ensureLive(ctx context.Context, s *session, mcp []acp.McpServer
 
 func (v *viewer) ResumeSession(ctx context.Context, p acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
 	d := v.d
-	up, err := d.agent()
+	up, err := d.agent(v.profile)
 	if err != nil {
 		return acp.ResumeSessionResponse{}, err
 	}
@@ -243,7 +274,7 @@ func (v *viewer) ResumeSession(ctx context.Context, p acp.ResumeSessionRequest) 
 	}
 	d.mu.Lock()
 	s := d.sessionLocked(p.SessionId, p.Cwd)
-	s.up, s.config, s.modes = up, resp.ConfigOptions, resp.Modes
+	s.profile, s.up, s.config, s.modes = v.profile, up, resp.ConfigOptions, resp.Modes
 	d.attachLocked(s, v)
 	d.mu.Unlock()
 	return resp, nil
@@ -259,7 +290,7 @@ func (v *viewer) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	}
 	s.turn.Lock()
 	defer s.turn.Unlock()
-	if err := d.ensureLive(ctx, s, nil); err != nil {
+	if err := d.ensureLive(ctx, s, v.profile, nil); err != nil {
 		return acp.PromptResponse{}, err
 	}
 	d.mu.Lock()
@@ -280,7 +311,7 @@ func (v *viewer) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	s.busy = false
 	d.flushLocked(s)
 	d.mu.Unlock()
-	if err := d.store.Touch(d.ctx, s.id, s.cwd); err != nil {
+	if err := d.store.Touch(d.ctx, s.id, s.cwd, s.profile); err != nil {
 		d.log.Warn("store session", "session", s.id, "err", err)
 	}
 	d.mu.Lock()
@@ -315,7 +346,7 @@ func (v *viewer) SetSessionConfigOption(ctx context.Context, p acp.SetSessionCon
 	if err != nil {
 		return acp.SetSessionConfigOptionResponse{}, err
 	}
-	if err := v.d.ensureLive(ctx, s, nil); err != nil {
+	if err := v.d.ensureLive(ctx, s, v.profile, nil); err != nil {
 		return acp.SetSessionConfigOptionResponse{}, err
 	}
 	resp, err := s.up.conn.SetSessionConfigOption(ctx, p)
@@ -335,7 +366,7 @@ func (v *viewer) SetSessionMode(ctx context.Context, p acp.SetSessionModeRequest
 	if err != nil {
 		return acp.SetSessionModeResponse{}, err
 	}
-	if err := v.d.ensureLive(ctx, s, nil); err != nil {
+	if err := v.d.ensureLive(ctx, s, v.profile, nil); err != nil {
 		return acp.SetSessionModeResponse{}, err
 	}
 	resp, err := s.up.conn.SetSessionMode(ctx, p)
@@ -351,7 +382,7 @@ func (v *viewer) SetSessionMode(ctx context.Context, p acp.SetSessionModeRequest
 }
 
 func (v *viewer) ListSessions(ctx context.Context, p acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {
-	up, err := v.d.agent()
+	up, err := v.d.agent(v.profile)
 	if err != nil {
 		return acp.ListSessionsResponse{}, err
 	}
@@ -360,7 +391,7 @@ func (v *viewer) ListSessions(ctx context.Context, p acp.ListSessionsRequest) (a
 		return resp, err
 	}
 	for _, info := range resp.Sessions {
-		if err := v.d.store.Remember(ctx, info); err != nil {
+		if err := v.d.store.Remember(ctx, info, v.profile); err != nil {
 			v.d.log.Warn("store session", "session", info.SessionId, "err", err)
 		}
 	}
@@ -368,7 +399,7 @@ func (v *viewer) ListSessions(ctx context.Context, p acp.ListSessionsRequest) (a
 }
 
 func (v *viewer) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
-	up, err := v.d.agent()
+	up, err := v.d.agent(v.profile)
 	if err != nil {
 		return acp.CloseSessionResponse{}, err
 	}
@@ -376,7 +407,7 @@ func (v *viewer) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (a
 }
 
 func (v *viewer) DeleteSession(ctx context.Context, p acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
-	up, err := v.d.agent()
+	up, err := v.d.agent(v.profile)
 	if err != nil {
 		return acp.DeleteSessionResponse{}, err
 	}
@@ -384,7 +415,7 @@ func (v *viewer) DeleteSession(ctx context.Context, p acp.DeleteSessionRequest) 
 }
 
 func (v *viewer) UnstableForkSession(ctx context.Context, p acp.UnstableForkSessionRequest) (acp.UnstableForkSessionResponse, error) {
-	up, err := v.d.agent()
+	up, err := v.d.agent(v.profile)
 	if err != nil {
 		return acp.UnstableForkSessionResponse{}, err
 	}
@@ -392,14 +423,14 @@ func (v *viewer) UnstableForkSession(ctx context.Context, p acp.UnstableForkSess
 	if err != nil {
 		return resp, err
 	}
-	if err := v.d.store.Touch(v.d.ctx, acp.SessionId(resp.SessionId), p.Cwd); err != nil {
+	if err := v.d.store.Touch(v.d.ctx, acp.SessionId(resp.SessionId), p.Cwd, v.profile); err != nil {
 		v.d.log.Warn("store session", "session", resp.SessionId, "err", err)
 	}
 	return resp, nil
 }
 
 func (v *viewer) UnstableSetSessionTitle(ctx context.Context, p acp.UnstableSetSessionTitleRequest) (acp.UnstableSetSessionTitleResponse, error) {
-	up, err := v.d.agent()
+	up, err := v.d.agent(v.profile)
 	if err != nil {
 		return acp.UnstableSetSessionTitleResponse{}, err
 	}
@@ -407,7 +438,7 @@ func (v *viewer) UnstableSetSessionTitle(ctx context.Context, p acp.UnstableSetS
 }
 
 func (v *viewer) UnstableArchiveSession(ctx context.Context, p acp.UnstableArchiveSessionRequest) (acp.UnstableArchiveSessionResponse, error) {
-	up, err := v.d.agent()
+	up, err := v.d.agent(v.profile)
 	if err != nil {
 		return acp.UnstableArchiveSessionResponse{}, err
 	}
@@ -415,7 +446,7 @@ func (v *viewer) UnstableArchiveSession(ctx context.Context, p acp.UnstableArchi
 }
 
 func (v *viewer) UnstableUnarchiveSession(ctx context.Context, p acp.UnstableUnarchiveSessionRequest) (acp.UnstableUnarchiveSessionResponse, error) {
-	up, err := v.d.agent()
+	up, err := v.d.agent(v.profile)
 	if err != nil {
 		return acp.UnstableUnarchiveSessionResponse{}, err
 	}
@@ -467,7 +498,7 @@ func (v *viewer) search(ctx context.Context, _ string, params jsontext.Value) (a
 }
 
 func (v *viewer) reload(context.Context, string, jsontext.Value) (any, *acp.RequestError) {
-	if err := v.d.reload(); err != nil {
+	if err := v.d.reload(v.profile); err != nil {
 		return nil, acp.NewInternalError(map[string]any{"error": err.Error()})
 	}
 	return map[string]any{}, nil

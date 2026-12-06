@@ -1,4 +1,4 @@
-// Package agent selects and launches the ACP agent for wist.
+// Package agent launches the ACP agent of a wist profile.
 package agent
 
 import (
@@ -14,52 +14,29 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/gfx-labs/wist/pkg/registry"
 )
 
 // Options describes the agent process.
 type Options struct {
-	Bin   string   // agent binary (towa unless Agent is set)
-	Agent string   // registry agent id; empty means towa
-	Args  []string // argument list for the agent process
-	Env   []string // extra environment
-	Cwd   string   // working directory
-	Log   string   // file that receives the agent's stderr
-	// Socket is a towa daemon's unix socket. When set and Agent is empty,
-	// Start connects to it, first starting a detached towa serve on it when
-	// nothing is listening.
+	Bin  string   // agent binary
+	Args []string // argument list for the agent process
+	Env  []string // extra environment
+	Cwd  string   // working directory
+	Log  string   // file that receives the agent's stderr
+	// Socket is a towa daemon's unix socket. When set, Start connects to
+	// it, first starting a detached towa serve on it when nothing is
+	// listening.
 	Socket string
 }
 
-// Resolve resolves a registry agent (downloading it if needed) into o.Bin,
-// o.Args and o.Env. It does nothing when o.Agent is empty.
-func Resolve(o *Options, progress func(string)) error {
-	if o.Agent == "" {
-		return nil
-	}
-	c, err := registry.Resolve(o.Agent, progress)
-	if err != nil {
-		return err
-	}
-	o.Bin = c.Path
-	o.Args = append(append([]string{}, c.Args...), o.Args...)
-	o.Env = c.Env
-	return nil
-}
-
-// DefaultLog is the default stderr log path for the agent id ("" = towa).
-func DefaultLog(agentID string) string {
+// DefaultLog is the default stderr log path of a profile's agent.
+func DefaultLog(profile string) string {
 	dir := os.Getenv("XDG_STATE_HOME")
 	if dir == "" {
 		home, _ := os.UserHomeDir()
 		dir = filepath.Join(home, ".local", "state")
 	}
-	name := "towa.log"
-	if agentID != "" {
-		name = agentID + ".log"
-	}
-	return filepath.Join(dir, "wist", name)
+	return filepath.Join(dir, "wist", profile+".log")
 }
 
 // Process is a running agent, or a connection to a towa daemon.
@@ -125,10 +102,10 @@ func (p *Process) Stop(grace time.Duration) {
 	p.Log.Close()
 }
 
-// Start connects to the towa daemon on o.Socket when it is set and Agent
-// is empty, and otherwise spawns the agent as a child.
+// Start connects to the towa daemon on o.Socket when it is set, and
+// otherwise spawns the agent as a child.
 func Start(ctx context.Context, o Options) (*Process, error) {
-	if o.Socket == "" || o.Agent != "" {
+	if o.Socket == "" {
 		return Spawn(ctx, o)
 	}
 	return Connect(ctx, o)

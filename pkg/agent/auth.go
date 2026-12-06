@@ -8,8 +8,8 @@ import (
 	acp "github.com/gfx-labs/go-acp"
 )
 
-// CLILogin is the documented login flow for the local Antigravity CLI.
-// The separate registry binary advertises RPC authentication instead.
+// CLILogin is the documented login flow for the local Antigravity CLI
+// (agy acp).
 func CLILogin(init acp.InitializeResponse) string {
 	if init.AgentInfo != nil && init.AgentInfo.Name == "Antigravity ACP Server" {
 		return "agy acp --login"

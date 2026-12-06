@@ -142,7 +142,7 @@ func (u *UI) drawHeader(w int) {
 	l = append(l, render.Span{Text: title, St: render.StBase.Bold(true)})
 	agent := u.agentName
 	if agent == "" {
-		agent = u.opts.Agent.Name()
+		agent = u.opts.Profile.Name
 	}
 	l = append(l, render.Span{Text: "  " + agent, St: render.StDim})
 	right := homeRel(u.opts.Cwd)

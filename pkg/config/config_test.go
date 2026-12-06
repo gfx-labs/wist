@@ -9,9 +9,11 @@ import (
 
 func TestParseConfig(t *testing.T) {
 	src := `# wist config
-towa: /opt/towa   # path
-towa_args: ["--models=a:b", '--x']
-agent: gemini
+profile: work   # default
+profiles:
+  work:
+    command: [/opt/towa, "--models=a:b", '--x']
+    towa_socket: /tmp/towa.sock
 spawn_hook: "tmux split-window -v {cmd}"
 theme:
   preset: gruvbox
@@ -24,11 +26,15 @@ keys:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Towa != "/opt/towa" || c.Agent != "gemini" || c.Theme != "gruvbox" || c.SpawnHook != "tmux split-window -v {cmd}" {
+	if c.Theme != "gruvbox" || c.SpawnHook != "tmux split-window -v {cmd}" {
 		t.Fatalf("%+v", c)
 	}
-	if len(c.TowaArgs) != 2 || c.TowaArgs[1] != "--x" {
-		t.Fatalf("towa_args %v", c.TowaArgs)
+	p, err := c.Lookup("")
+	if err != nil || p.Name != "work" || len(p.Command) != 3 || p.Command[2] != "--x" || p.TowaSocket != "/tmp/towa.sock" {
+		t.Fatalf("default profile %+v %v", p, err)
+	}
+	if p, err := c.Lookup("agy"); err != nil || len(p.Command) != 2 || p.Command[1] != "acp" {
+		t.Fatalf("built-in agy %+v %v", p, err)
 	}
 	if c.Colors["accent"] != "#ff0000" || len(c.Keys["theme_picker"]) != 2 || c.Keys["model_picker"][0] != "ctrl+g" {
 		t.Fatalf("%v %v", c.Colors, c.Keys)
@@ -67,12 +73,33 @@ func TestLoadPaths(t *testing.T) {
 	if c := Load(); len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "no longer read") {
 		t.Fatalf("toml warning: %v", c.Warnings)
 	}
-	os.WriteFile(filepath.Join(w, "config.yml"), []byte("agent: yml\n"), 0o644)
-	if c := Load(); c.Agent != "yml" {
+	os.WriteFile(filepath.Join(w, "config.yml"), []byte("theme: yml\n"), 0o644)
+	if c := Load(); c.Theme != "yml" {
 		t.Fatalf("yml: %+v", c)
 	}
-	os.WriteFile(filepath.Join(w, "config.yaml"), []byte("agent: yaml\n"), 0o644)
-	if c := Load(); c.Agent != "yaml" || !strings.HasSuffix(Path(), "config.yaml") {
+	os.WriteFile(filepath.Join(w, "config.yaml"), []byte("theme: yaml\n"), 0o644)
+	if c := Load(); c.Theme != "yaml" || !strings.HasSuffix(Path(), "config.yaml") {
 		t.Fatalf("yaml: %+v", c)
+	}
+}
+
+// TestProfileConfigErrors checks that old agent keys and bad profiles
+// warn instead of starting the wrong agent.
+func TestProfileConfigErrors(t *testing.T) {
+	c, err := parse([]byte(`agent_command: [agy, acp]
+towa_args: [--x]
+profile: nope
+profiles:
+  empty: {command: []}
+  bad: {command: [agy, 1]}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Warnings) != 5 {
+		t.Fatalf("warnings: %q", c.Warnings)
+	}
+	if _, err := c.Lookup(""); err == nil || !strings.Contains(err.Error(), "agy, towa") {
+		t.Fatalf("lookup of undefined default: %v", err)
 	}
 }

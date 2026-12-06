@@ -281,20 +281,11 @@ func (u *UI) confirmDelete(id acp.SessionId, label string) {
 // in another process.
 func (u *UI) childArgs(extra ...string) []string {
 	o := u.opts
-	args := []string{"--cwd", o.Cwd, "--socket", o.Socket}
-	if o.Log != "" {
-		args = append(args, "--log", o.Log)
-	}
-	flags, rest := o.Agent.Flags()
-	args = append(args, flags...)
+	args := []string{"--cwd", o.Cwd, "--socket", o.Socket, "--profile", o.Profile.Name}
 	if o.NoMouse {
 		args = append(args, "--no-mouse")
 	}
-	args = append(args, extra...)
-	if len(rest) > 0 {
-		args = append(append(args, "--"), rest...)
-	}
-	return args
+	return append(args, extra...)
 }
 
 func shellQuote(s string) string {

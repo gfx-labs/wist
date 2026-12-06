@@ -4,12 +4,14 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/gfx-labs/wist/pkg/ask"
 	"github.com/gfx-labs/wist/pkg/config"
-	"github.com/gfx-labs/wist/pkg/registry"
 	"github.com/gfx-labs/wist/pkg/tui"
 	"github.com/urfave/cli/v3"
 )
@@ -26,38 +28,39 @@ func rootCommand(cfg config.Config) *cli.Command {
 	return &cli.Command{
 		Name:            "wist",
 		Usage:           "interactive terminal client for ACP agents (towa by default)",
-		UsageText:       "wist [flags] [-- agent args...]\nwist ask [flags] [--] <prompt...>\nwist sessions [flags]\nwist agents\nwist daemon [flags] [-- agent args...]",
+		UsageText:       "wist [flags]\nwist ask [flags] [--] <prompt...>\nwist sessions [flags]\nwist profiles\nwist daemon [flags]",
 		Description:     "config: " + config.Path(),
 		HideHelpCommand: true,
 		// main reports errors and picks the exit status.
 		ExitErrHandler:            func(context.Context, *cli.Command, error) {},
 		OnUsageError:              usageError,
 		DisableSliceFlagSeparator: true,
-		Flags: agentFlags(
+		Flags: []cli.Flag{
+			profileFlag(),
 			&cli.StringFlag{Name: "cwd", Local: true, Destination: &o.Cwd, Usage: "working directory of the session (default: current directory)"},
 			&cli.StringFlag{Name: "resume", Local: true, Destination: &o.Resume, Usage: "load the session with this id, title or part of a title instead of starting a new one"},
 			&cli.StringFlag{Name: "title", Local: true, Destination: &o.Title, Usage: "title the session this window starts or resumes"},
-			&cli.StringFlag{Name: "log", Local: true, Destination: &o.Log, Usage: "agent stderr (default: $XDG_STATE_HOME/wist/<agent>.log)"},
 			&cli.StringFlag{Name: "p", Local: true, Destination: &o.Prompt, Usage: "send this prompt as soon as the window is ready, starting the session"},
 			&cli.BoolFlag{Name: "btw", Local: true, Destination: &o.Btw, Usage: "with --resume and -p, ask a side question in a forked session"},
 			&cli.StringFlag{Name: "theme", Local: true, Destination: &o.Theme, Usage: "color theme preset (e.g. dark, terminal, xresources)"},
 			&cli.BoolFlag{Name: "no-mouse", Local: true, Destination: &o.NoMouse, Usage: "do not capture the mouse (keeps the terminal's own selection)"},
 			socketFlag(&o.Socket),
-		),
-		Commands: []*cli.Command{askCommand(cfg), sessionsCommand(cfg), agentsCommand(), daemonCommand(cfg)},
+		},
+		Commands: []*cli.Command{askCommand(cfg), sessionsCommand(cfg), profilesCommand(cfg), daemonCommand(cfg)},
 		Action: func(_ context.Context, cmd *cli.Command) error {
-			sel, err := selectAgent(cmd, cfg, cmd.Args().Slice())
+			if cmd.Args().Len() > 0 {
+				return cli.Exit(fmt.Sprintf("wist: unexpected arguments %q (agent arguments go in a profile's command)", cmd.Args().Slice()), ask.ExitUsage)
+			}
+			p, err := selectProfile(cmd, cfg)
 			if err != nil {
 				return err
 			}
-			o.Agent = sel
-			o.AgentSet = cmd.IsSet("towa") || cmd.IsSet("agent") || cmd.IsSet("agent-command") || cmd.IsSet("agent-arg") || cmd.IsSet("towa-args") || cmd.IsSet("towa-socket") || cmd.Args().Len() > 0
+			o.Profile = p
 			o.CwdSet = cmd.IsSet("cwd")
 			o.Cwd, err = filepath.Abs(o.Cwd)
 			if err != nil {
 				return cli.Exit("wist: working directory: "+err.Error(), 1)
 			}
-			o.Log = sel.ProcessOptions(o.Cwd, o.Log).Log
 			if err := tui.Run(o, cfg); err != nil {
 				return cli.Exit("wist: "+err.Error(), 1)
 			}
@@ -66,13 +69,23 @@ func rootCommand(cfg config.Config) *cli.Command {
 	}
 }
 
-func agentsCommand() *cli.Command {
+func profilesCommand(cfg config.Config) *cli.Command {
 	return &cli.Command{
-		Name:  "agents",
-		Usage: "list agents in the ACP registry",
+		Name:  "profiles",
+		Usage: "list the agent profiles",
 		Action: func(context.Context, *cli.Command) error {
-			if err := registry.List(os.Stdout); err != nil {
-				return cli.Exit("wist: "+err.Error(), 1)
+			def, _ := cfg.Lookup("")
+			for _, name := range slices.Sorted(maps.Keys(cfg.Profiles)) {
+				p := cfg.Profiles[name]
+				mark := " "
+				if name == def.Name {
+					mark = "*"
+				}
+				line := fmt.Sprintf("%s %-8s %s", mark, name, strings.Join(p.Command, " "))
+				if p.TowaSocket != "" {
+					line += "  (towa daemon " + p.TowaSocket + ")"
+				}
+				fmt.Println(line)
 			}
 			return nil
 		},

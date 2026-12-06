@@ -16,8 +16,9 @@ import (
 
 // Options describes how to reach the daemon for a listing.
 type Options struct {
-	Socket string   // daemon socket
-	Daemon []string // argv that starts the daemon when none listens
+	Socket  string   // daemon socket
+	Daemon  []string // argv that starts the daemon when none listens
+	Profile string   // profile whose sessions to list; "" is the daemon's default
 	// Archived selects the archive state to report: "exclude" (also the
 	// empty string), "include" or "only".
 	Archived string
@@ -75,6 +76,7 @@ func List(ctx context.Context, o Options) ([]Session, error) {
 	var init acp.InitializeResponse
 	err = call(func(c context.Context) (err error) {
 		init, err = conn.Initialize(c, acp.InitializeRequest{
+			Meta:            map[string]any{daemon.ProfileMeta: o.Profile},
 			ProtocolVersion: acp.ProtocolVersionNumber,
 			ClientInfo:      &acp.Implementation{Name: "wist", Title: &title, Version: "0.1.0"},
 		})

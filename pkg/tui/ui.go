@@ -259,6 +259,7 @@ func (u *UI) connect(ctx context.Context, resume acp.SessionId, prompt string, a
 	u.ctx = ctx
 	title := "wist"
 	init, err := u.conn.Initialize(ctx, acp.InitializeRequest{
+		Meta:            map[string]any{daemon.ProfileMeta: u.opts.Profile.Name},
 		ProtocolVersion: acp.ProtocolVersionNumber,
 		ClientInfo:      &acp.Implementation{Name: "wist", Title: &title, Version: "0.1.0"},
 		ClientCapabilities: acp.ClientCapabilities{
@@ -271,7 +272,9 @@ func (u *UI) connect(ctx context.Context, resume acp.SessionId, prompt string, a
 		},
 	})
 	if err != nil {
-		u.post(func(u *UI) { u.errorf("initialize: %v (agent log: %s)", agent.AuthError(err, init), u.opts.Log) })
+		u.post(func(u *UI) {
+			u.errorf("initialize: %v (agent log: %s)", agent.AuthError(err, init), agent.DefaultLog(u.opts.Profile.Name))
+		})
 		return
 	}
 	u.post(func(u *UI) {

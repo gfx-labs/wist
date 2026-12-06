@@ -27,8 +27,8 @@ func (e *UsageError) Error() string { return e.Msg }
 const Help = `Run one prompt against the agent without the terminal UI and exit.
 The prompt comes from the arguments, from stdin when there are none, or
 both (arguments, a blank line, then stdin) when stdin is piped. Every
-argument after -- is prompt text, so agent arguments go in --agent-arg
-or --towa-args.
+argument after -- is prompt text; agent arguments belong in a profile's
+command. wist ask runs the profile's agent itself, not through the daemon.
 
 stdout gets the assistant's raw markdown as it streams; stderr gets tool
 calls, plan updates, notices and usage.

@@ -23,7 +23,8 @@ func askCommand(cfg config.Config) *cli.Command {
 		UsageText:    "wist ask [flags] [--] <prompt...>",
 		Description:  ask.Help,
 		OnUsageError: usageError,
-		Flags: agentFlags(
+		Flags: []cli.Flag{
+			profileFlag(),
 			&cli.StringFlag{Name: "cwd", Destination: &f.Cwd, Usage: "working directory of the session (default: current directory)"},
 			&cli.StringFlag{Name: "log", Destination: &f.Log, Usage: "agent stderr (default: $XDG_STATE_HOME/wist/<agent>.log)"},
 			&cli.StringFlag{Name: "resume", Destination: &f.Resume, Usage: "continue the session with this id, title or part of a title, or \"last\" for the latest one in cwd"},
@@ -39,14 +40,14 @@ func askCommand(cfg config.Config) *cli.Command {
 			&cli.BoolFlag{Name: "quiet", Destination: &f.Quiet, Usage: "print no assistant text (exit status only)"},
 			&cli.BoolFlag{Name: "no-color", Destination: &f.NoColor, Usage: "no colors on stderr (also NO_COLOR or TERM=dumb)"},
 			&cli.BoolFlag{Name: "prompt-permissions", Destination: &f.PromptPermissions, Usage: "ask on the terminal for permissions even with --json or --quiet"},
-		),
+		},
 		DisableSliceFlagSeparator: true,
 		Action: func(ctx context.Context, cmd *cli.Command) error {
-			sel, err := selectAgent(cmd, cfg, nil)
+			p, err := selectProfile(cmd, cfg)
 			if err != nil {
 				return err
 			}
-			f.Options.Options = sel.ProcessOptions(f.Cwd, f.Log)
+			f.Options.Options = p.Options(f.Cwd, f.Log)
 			f.Args = cmd.Args().Slice()
 			return cli.Exit("", runAsk(ctx, f))
 		},

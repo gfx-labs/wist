@@ -18,32 +18,26 @@ import (
 
 // Options holds the command line settings for one wist session.
 type Options struct {
-	Agent    agent.Selection
-	AgentSet bool   // the agent was chosen on the command line
-	Socket   string // daemon socket
-	Cwd      string // session working directory
-	CwdSet   bool   // Cwd was given on the command line
-	Resume   string // session to load instead of starting one: id, title or part of a title
-	Title    string // title for the window's first session
-	Log      string // file that receives the agent's stderr
-	Prompt   string // prompt sent as soon as the window is ready
-	Btw      bool   // Prompt is a side question asked in a forked session (--resume)
-	NoMouse  bool   // leave the mouse to the terminal
-	Theme    string // theme preset overriding the config
+	Profile agent.Profile // agent profile this window uses
+	Socket  string        // daemon socket
+	Cwd     string        // session working directory
+	CwdSet  bool          // Cwd was given on the command line
+	Resume  string        // session to load instead of starting one: id, title or part of a title
+	Title   string        // title for the window's first session
+	Prompt  string        // prompt sent as soon as the window is ready
+	Btw     bool          // Prompt is a side question asked in a forked session (--resume)
+	NoMouse bool          // leave the mouse to the terminal
+	Theme   string        // theme preset overriding the config
 }
 
-// DaemonArgs are the wist arguments that start a daemon running the agent
-// o describes.
-func (o Options) DaemonArgs() []string {
-	args := []string{"daemon", "--socket", o.Socket, "--log", o.Log}
-	flags, rest := o.Agent.Flags()
-	return append(append(append(args, flags...), "--"), rest...)
+// DaemonArgs are the wist arguments that start a daemon on socket.
+func DaemonArgs(socket string) []string {
+	return []string{"daemon", "--socket", socket}
 }
 
 // Run connects to the daemon on o.Socket, starting it when none is
-// running, and runs the terminal UI until the user quits. A running
-// daemon keeps its agent: the agent options only apply to a daemon this
-// call starts.
+// running, and runs the terminal UI until the user quits. The daemon
+// starts the agent of o.Profile when no other client uses it yet.
 func Run(o Options, cfg config.Config) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -51,7 +45,7 @@ func Run(o Options, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
-	conn, spawned, err := daemon.Dial(ctx, o.Socket, append([]string{self}, o.DaemonArgs()...))
+	conn, _, err := daemon.Dial(ctx, o.Socket, append([]string{self}, DaemonArgs(o.Socket)...))
 	if err != nil {
 		return fmt.Errorf("connect to daemon %s: %w", o.Socket, err)
 	}
@@ -60,9 +54,6 @@ func Run(o Options, cfg config.Config) error {
 	ui, err := newUI(o, cfg)
 	if err != nil {
 		return err
-	}
-	if o.AgentSet && !spawned {
-		ui.info("the daemon on " + o.Socket + " was already running, so its agent is used and the agent flags are ignored (restart it with: wist daemon stop)")
 	}
 	ui.conn = startConn(ctx, conn, ui)
 	ui.reload = func(sid acp.SessionId) {

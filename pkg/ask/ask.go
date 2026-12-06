@@ -156,9 +156,6 @@ func (r *runner) run(ctx context.Context) (res Result, err error) {
 	}
 
 	ao := r.o.Options
-	if err := agent.Resolve(&ao, func(s string) { r.out.line(dim, s) }); err != nil {
-		return res, err
-	}
 	// The connection outlives ctx so a cancelled run can still send
 	// session/cancel and wait for the turn to end.
 	connCtx, stopConn := context.WithCancel(context.Background())

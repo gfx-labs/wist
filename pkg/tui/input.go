@@ -12,6 +12,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	acp "github.com/gfx-labs/go-acp"
+	"github.com/gfx-labs/wist/pkg/agent"
 	"github.com/gfx-labs/wist/pkg/editor"
 )
 
@@ -173,7 +174,7 @@ var localCommands = []localCmd{
 	{"suspend", "suspend wist to the shell (fg resumes)"},
 	{"keys", "list key bindings"},
 	{"vim", "toggle vim keys in the input"},
-	{"agents", "pick an agent from the ACP registry"},
+	{"profiles", "open another agent profile in a new pane"},
 	{"cwd", "show the working directory"},
 	{"info", "show session details"},
 	{"log", "show where the agent's log is"},
@@ -722,14 +723,14 @@ func (u *UI) localCommand(text string) bool {
 		on := u.ed.Mode() == editor.ModeOff
 		u.ed.SetVim(on)
 		u.notify(fmt.Sprintf("vim keys: %v", on))
-	case "agents", "agent":
-		u.pickAgent()
+	case "profiles", "profile":
+		u.pickProfile()
 	case "cwd":
 		u.info(u.opts.Cwd)
 	case "info":
 		u.info(u.sessionInfo())
 	case "log":
-		u.info("agent stderr goes to " + u.opts.Log)
+		u.info("agent stderr goes to " + agent.DefaultLog(u.opts.Profile.Name))
 	case "reload":
 		u.reloadWindow()
 	case "reload-agent":

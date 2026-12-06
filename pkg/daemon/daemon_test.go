@@ -47,6 +47,7 @@ func runFakeAgent() {
 func (a *fakeAgent) Initialize(context.Context, acp.InitializeRequest) (acp.InitializeResponse, error) {
 	return acp.InitializeResponse{
 		ProtocolVersion: acp.ProtocolVersionNumber,
+		AgentInfo:       &acp.Implementation{Name: os.Getenv(fakeAgentEnv)},
 		AgentCapabilities: acp.AgentCapabilities{
 			LoadSession: true,
 			SessionCapabilities: acp.SessionCapabilities{Fork: &acp.SessionForkCapabilities{Meta: map[string]any{
@@ -156,6 +157,7 @@ type testViewer struct {
 	conn   *acp.ClientSideConnection
 	answer bool
 	asked  chan acp.SessionId
+	agent  string // AgentInfo.Name from initialize
 	mu     sync.Mutex
 	texts  []string
 }
@@ -217,9 +219,23 @@ func startDaemon(t *testing.T, dir string) (socket string, stop func()) {
 	socket = filepath.Join(dir, "d.sock")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
+	profiles := map[string]agent.Profile{}
+	for _, name := range []string{"one", "two"} {
+		profiles[name] = agent.Profile{Name: name, Command: []string{"env", fakeAgentEnv + "=" + name, self}}
+	}
+	t.Setenv("XDG_STATE_HOME", dir)
 	go func() {
 		done <- Run(ctx, Options{
-			Agent:  agent.Options{Bin: self, Env: []string{fakeAgentEnv + "=1"}, Cwd: dir, Log: filepath.Join(dir, "agent.log")},
+			Profile: func(name string) (agent.Profile, error) {
+				if name == "" {
+					name = "one"
+				}
+				p, ok := profiles[name]
+				if !ok {
+					return p, fmt.Errorf("unknown profile %q", name)
+				}
+				return p, nil
+			},
 			Socket: socket,
 			DB:     filepath.Join(dir, "d.db"),
 		})
@@ -241,6 +257,11 @@ func startDaemon(t *testing.T, dir string) (socket string, stop func()) {
 
 func connectViewer(t *testing.T, socket string, answer bool) *testViewer {
 	t.Helper()
+	return connectProfile(t, socket, "", answer)
+}
+
+func connectProfile(t *testing.T, socket, profile string, answer bool) *testViewer {
+	t.Helper()
 	c, _, err := Dial(t.Context(), socket, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -249,10 +270,15 @@ func connectViewer(t *testing.T, socket string, answer bool) *testViewer {
 	v := &testViewer{answer: answer, asked: make(chan acp.SessionId, 4)}
 	v.conn = acp.NewClientSideConnection(v, c, c, nil)
 	go func() { _ = v.conn.Serve(t.Context()) }()
-	init, err := v.conn.Initialize(t.Context(), acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
+	req := acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}
+	if profile != "" {
+		req.Meta = map[string]any{ProfileMeta: profile}
+	}
+	init, err := v.conn.Initialize(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
+	v.agent = init.AgentInfo.Name
 	fork := init.AgentCapabilities.SessionCapabilities.Fork
 	want := map[string]any{"towa": map[string]any{"fork": map[string]any{"prompt": true, "readOnly": true}}}
 	if fork == nil || !reflect.DeepEqual(fork.Meta, want) {
@@ -433,5 +459,61 @@ func TestWatchReportsSessionState(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("busy %v waiting %v", sawBusy, sawWaiting)
 		}
+	}
+}
+
+// TestProfilesShareDaemon checks one daemon runs a separate agent per
+// profile, and that a session stays with the profile that created it.
+func TestProfilesShareDaemon(t *testing.T) {
+	dir := t.TempDir()
+	socket, stop := startDaemon(t, dir)
+	defer stop()
+	ctx := t.Context()
+
+	a := connectViewer(t, socket, true)
+	b := connectProfile(t, socket, "two", true)
+	if a.agent != "one" || b.agent != "two" {
+		t.Fatalf("agents: default=%q two=%q", a.agent, b.agent)
+	}
+	ns, err := b.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("hi")}); err != nil {
+		t.Fatal(err)
+	}
+	<-b.asked
+	if _, err := a.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: ns.SessionId, Cwd: dir, McpServers: []acp.McpServer{}}); err == nil || !strings.Contains(err.Error(), `profile "two"`) {
+		t.Fatalf("load from another profile: %v", err)
+	}
+	c := connectProfile(t, socket, "two", true)
+	if _, err := c.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: ns.SessionId, Cwd: dir, McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatal(err)
+	}
+	c.waitFor(t, "user: hi", "agent: echo hi")
+
+	raw, err := Request(ctx, socket, MethodSessions, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed struct {
+		Sessions []StoredSession `json:"sessions"`
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Sessions) != 1 || listed.Sessions[0].Profile != "two" {
+		t.Fatalf("sessions: %+v", listed.Sessions)
+	}
+
+	c2, _, err := Dial(ctx, socket, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c2.Close() }()
+	conn := acp.NewClientSideConnection(nopClient{}, c2, c2, nil)
+	go func() { _ = conn.Serve(ctx) }()
+	if _, err := conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber, Meta: map[string]any{ProfileMeta: "three"}}); err == nil {
+		t.Fatal("unknown profile accepted")
 	}
 }

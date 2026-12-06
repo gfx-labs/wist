@@ -21,8 +21,8 @@ import (
 // sessionsHelp is the long description of `wist sessions`.
 const sessionsHelp = `List the stored sessions the daemon's agent reports, newest first, with
 their id, title and working directory. The listing goes through the wist
-daemon on --socket, which is started when none is running; the agent flags
-only apply to a daemon this command starts. It covers sessions of every
+daemon on --socket, which is started when none is running, and covers
+the sessions of one profile (--profile, else the configured default). It covers sessions of every
 working directory; --workdir narrows it to the ones whose directory matches
 a Go regular expression, and --title to the ones whose title matches one
 (ignoring case). Pass an id or title to wist --resume or wist ask --resume
@@ -31,7 +31,6 @@ to continue one.`
 func sessionsCommand(cfg config.Config) *cli.Command {
 	var (
 		o       sessions.Options
-		dopt    tui.Options
 		timeout time.Duration
 		jsonOut bool
 	)
@@ -42,15 +41,15 @@ func sessionsCommand(cfg config.Config) *cli.Command {
 		Description:               sessionsHelp,
 		OnUsageError:              usageError,
 		DisableSliceFlagSeparator: true,
-		Flags: agentFlags(
+		Flags: []cli.Flag{
+			profileFlag(),
 			&cli.StringFlag{Name: "workdir", Aliases: []string{"w"}, Value: "", Usage: "only sessions whose working directory matches this regular expression"},
 			&cli.StringFlag{Name: "title", Aliases: []string{"t"}, Value: "", Usage: "only sessions whose title matches this regular expression, ignoring case"},
 			&cli.StringFlag{Name: "archived", Value: "exclude", Usage: "archived sessions to list: exclude, include or only"},
 			&cli.BoolFlag{Name: "json", Destination: &jsonOut, Usage: "print a JSON array instead of a table"},
 			&cli.DurationFlag{Name: "timeout", Value: 30 * time.Second, Destination: &timeout, Usage: "overall time limit for reaching the daemon and listing"},
-			socketFlag(&dopt.Socket),
-			&cli.StringFlag{Name: "log", Destination: &dopt.Log, Usage: "file that receives the daemon's agent stderr"},
-		),
+			socketFlag(&o.Socket),
+		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			workdir, err := compileFilter("workdir", cmd.String("workdir"))
 			if err != nil {
@@ -67,16 +66,16 @@ func sessionsCommand(cfg config.Config) *cli.Command {
 				fmt.Fprintf(os.Stderr, "wist sessions: --archived: %q is not exclude, include or only\n", o.Archived)
 				return cli.Exit("", ask.ExitUsage)
 			}
-			dopt.Agent, err = selectAgent(cmd, cfg, nil)
+			p, err := selectProfile(cmd, cfg)
 			if err != nil {
 				return err
 			}
+			o.Profile = p.Name
 			self, err := os.Executable()
 			if err != nil {
 				return cli.Exit("wist sessions: locate executable: "+err.Error(), ask.ExitFailure)
 			}
-			o.Socket = dopt.Socket
-			o.Daemon = append([]string{self}, dopt.DaemonArgs()...)
+			o.Daemon = append([]string{self}, tui.DaemonArgs(o.Socket)...)
 			return cli.Exit("", runSessions(ctx, o, workdir, title, jsonOut, timeout))
 		},
 	}

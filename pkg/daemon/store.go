@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 	id TEXT PRIMARY KEY,
 	cwd TEXT NOT NULL,
 	title TEXT NOT NULL DEFAULT '',
-	updated_at INTEGER NOT NULL
+	updated_at INTEGER NOT NULL,
+	profile TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS events (
 	session TEXT NOT NULL,
@@ -53,6 +54,12 @@ func OpenStore(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
+	// Databases from before profiles lack the column; their sessions have
+	// no profile and load in whichever profile asks first.
+	if _, err := db.Exec(`ALTER TABLE sessions ADD COLUMN profile TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		_ = db.Close()
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
 	return &Store{db: db}, nil
 }
 
@@ -65,19 +72,21 @@ type SessionRow struct {
 	Cwd       string `json:"cwd"`
 	Title     string `json:"title"`
 	UpdatedAt int64  `json:"updatedAt"`
+	Profile   string `json:"profile"`
 }
 
-// Touch records a session's working directory and marks it updated now.
-func (s *Store) Touch(ctx context.Context, id acp.SessionId, cwd string) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (id, cwd, updated_at) VALUES (?, ?, ?)
-		ON CONFLICT (id) DO UPDATE SET cwd = excluded.cwd, updated_at = excluded.updated_at`,
-		string(id), cwd, time.Now().UnixMilli())
+// Touch records a session's working directory and profile and marks it
+// updated now.
+func (s *Store) Touch(ctx context.Context, id acp.SessionId, cwd, profile string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (id, cwd, updated_at, profile) VALUES (?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET cwd = excluded.cwd, updated_at = excluded.updated_at, profile = excluded.profile`,
+		string(id), cwd, time.Now().UnixMilli(), profile)
 	return err
 }
 
 // Remember records a session reported by the agent's session/list
 // without changing a newer local record.
-func (s *Store) Remember(ctx context.Context, info acp.SessionInfo) error {
+func (s *Store) Remember(ctx context.Context, info acp.SessionInfo, profile string) error {
 	at := time.Now().UnixMilli()
 	if info.UpdatedAt != nil {
 		if t, err := time.Parse(time.RFC3339, *info.UpdatedAt); err == nil {
@@ -88,25 +97,25 @@ func (s *Store) Remember(ctx context.Context, info acp.SessionInfo) error {
 	if info.Title != nil {
 		title = *info.Title
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (id, cwd, title, updated_at) VALUES (?, ?, ?, ?)
-		ON CONFLICT (id) DO UPDATE SET cwd = excluded.cwd,
+	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (id, cwd, title, updated_at, profile) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET cwd = excluded.cwd, profile = excluded.profile,
 			title = CASE WHEN excluded.title != '' THEN excluded.title ELSE sessions.title END,
 			updated_at = max(sessions.updated_at, excluded.updated_at)`,
-		string(info.SessionId), info.Cwd, title, at)
+		string(info.SessionId), info.Cwd, title, at, profile)
 	return err
 }
 
 // Session returns one stored session.
 func (s *Store) Session(ctx context.Context, id acp.SessionId) (SessionRow, error) {
 	var r SessionRow
-	err := s.db.QueryRowContext(ctx, `SELECT id, cwd, title, updated_at FROM sessions WHERE id = ?`, string(id)).
-		Scan(&r.ID, &r.Cwd, &r.Title, &r.UpdatedAt)
+	err := s.db.QueryRowContext(ctx, `SELECT id, cwd, title, updated_at, profile FROM sessions WHERE id = ?`, string(id)).
+		Scan(&r.ID, &r.Cwd, &r.Title, &r.UpdatedAt, &r.Profile)
 	return r, err
 }
 
 // Sessions lists stored sessions, most recently updated first.
 func (s *Store) Sessions(ctx context.Context) ([]SessionRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, cwd, title, updated_at FROM sessions ORDER BY updated_at DESC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, cwd, title, updated_at, profile FROM sessions ORDER BY updated_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +123,7 @@ func (s *Store) Sessions(ctx context.Context) ([]SessionRow, error) {
 	var out []SessionRow
 	for rows.Next() {
 		var r SessionRow
-		if err := rows.Scan(&r.ID, &r.Cwd, &r.Title, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.Cwd, &r.Title, &r.UpdatedAt, &r.Profile); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
