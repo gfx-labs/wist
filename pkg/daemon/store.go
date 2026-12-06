@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,6 +28,10 @@ CREATE TABLE IF NOT EXISTS events (
 	seq INTEGER NOT NULL,
 	body BLOB NOT NULL,
 	PRIMARY KEY (session, seq)
+);
+CREATE TABLE IF NOT EXISTS profile_options (
+	profile TEXT PRIMARY KEY,
+	body BLOB NOT NULL
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS messages USING fts5(session UNINDEXED, kind UNINDEXED, text);
 `
@@ -103,6 +108,39 @@ func (s *Store) Remember(ctx context.Context, info acp.SessionInfo, profile stri
 			updated_at = max(sessions.updated_at, excluded.updated_at)`,
 		string(info.SessionId), info.Cwd, title, at, profile)
 	return err
+}
+
+// SaveOptions records the config options a session of the profile
+// offered. A fresh session's options replace older ones; a loaded
+// session's only fill in when none are stored.
+func (s *Store) SaveOptions(ctx context.Context, profile string, opts []acp.SessionConfigOption, fresh bool) error {
+	if len(opts) == 0 {
+		return nil
+	}
+	body, err := json.Marshal(opts)
+	if err != nil {
+		return err
+	}
+	verb := "INSERT OR IGNORE"
+	if fresh {
+		verb = "INSERT OR REPLACE"
+	}
+	_, err = s.db.ExecContext(ctx, verb+` INTO profile_options (profile, body) VALUES (?, ?)`, profile, body)
+	return err
+}
+
+// Options returns the profile's last saved config options, nil when none.
+func (s *Store) Options(ctx context.Context, profile string) ([]acp.SessionConfigOption, error) {
+	var body []byte
+	err := s.db.QueryRowContext(ctx, `SELECT body FROM profile_options WHERE profile = ?`, profile).Scan(&body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var opts []acp.SessionConfigOption
+	return opts, json.Unmarshal(body, &opts)
 }
 
 // Session returns one stored session.

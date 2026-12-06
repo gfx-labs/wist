@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 
 	"github.com/gfx-labs/wist/pkg/agent"
@@ -77,9 +79,10 @@ func daemonCommand(cfg config.Config) *cli.Command {
 					}
 					return config.Load().Lookup(name)
 				},
-				Socket: socket,
-				DB:     daemon.DBPath(),
-				Logger: slog.New(slog.NewTextHandler(os.Stderr, nil)),
+				Profiles: func() []string { return slices.Sorted(maps.Keys(config.Load().Profiles)) },
+				Socket:   socket,
+				DB:       daemon.DBPath(),
+				Logger:   slog.New(slog.NewTextHandler(os.Stderr, nil)),
 			})
 			if err != nil {
 				return cli.Exit("wist daemon: "+err.Error(), 1)
