@@ -58,9 +58,10 @@ type SearchRequest struct {
 }
 
 const (
-	// maxViewerQueue bounds queued outbound notifications per viewer so a
+	// maxViewerQueue bounds queued live outbound notifications per viewer so a
 	// suspended or stalled client cannot grow daemon memory without bound.
 	maxViewerQueue     = 4096
+	replayBatchSize    = 256
 	viewerWriteTimeout = 30 * time.Second
 )
 
@@ -115,6 +116,14 @@ func closeBarriers(ms []any) {
 }
 
 func (v *viewer) enqueue(m any) {
+	v.enqueueMode(m, false)
+}
+
+func (v *viewer) enqueueReplay(m any) bool {
+	return v.enqueueMode(m, true)
+}
+
+func (v *viewer) enqueueMode(m any, replay bool) bool {
 	v.once.Do(func() {
 		v.wake = make(chan struct{}, 1)
 		go v.pump()
@@ -125,9 +134,9 @@ func (v *viewer) enqueue(m any) {
 		if ch, ok := m.(chan struct{}); ok {
 			close(ch)
 		}
-		return
+		return false
 	}
-	if _, isBarrier := m.(chan struct{}); !isBarrier && len(v.out) >= maxViewerQueue {
+	if _, isBarrier := m.(chan struct{}); !isBarrier && !replay && len(v.out) >= maxViewerQueue {
 		v.closed = true
 		dropped := v.out
 		v.out = nil
@@ -136,7 +145,7 @@ func (v *viewer) enqueue(m any) {
 		if v.raw != nil {
 			_ = v.raw.Close()
 		}
-		return
+		return false
 	}
 	v.out = append(v.out, m)
 	v.outMu.Unlock()
@@ -144,6 +153,42 @@ func (v *viewer) enqueue(m any) {
 	case v.wake <- struct{}{}:
 	default:
 	}
+	return true
+}
+
+func (v *viewer) isClosed() bool {
+	v.outMu.Lock()
+	c := v.closed
+	v.outMu.Unlock()
+	return c
+}
+
+// streamReplay writes historical updates to v in bounded backpressured batches
+// so long transcripts never trigger the live slow-consumer queue cap.
+func (v *viewer) streamReplay(ctx context.Context, sid acp.SessionId, events []acp.SessionUpdate) error {
+	for i := 0; i < len(events); i += replayBatchSize {
+		end := min(i+replayBatchSize, len(events))
+		for _, u := range events[i:end] {
+			if !v.enqueueReplay(acp.SessionNotification{SessionId: sid, Update: u}) {
+				return net.ErrClosed
+			}
+		}
+		written := make(chan struct{})
+		if !v.enqueueReplay(written) {
+			return net.ErrClosed
+		}
+		select {
+		case <-written:
+			if v.isClosed() {
+				return net.ErrClosed
+			}
+		case <-v.conn.Done():
+			return net.ErrClosed
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 func (v *viewer) pump() {
@@ -266,6 +311,10 @@ func (v *viewer) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 	d := v.d
 	prof := v.getProfile()
 	d.mu.Lock()
+	if s := d.sessions[p.SessionId]; s != nil && s.deleted {
+		d.mu.Unlock()
+		return acp.LoadSessionResponse{}, acp.NewResourceNotFound(map[string]any{"sessionId": p.SessionId, "error": "session was deleted"})
+	}
 	s := d.sessionLocked(p.SessionId, p.Cwd)
 	d.mu.Unlock()
 
@@ -274,38 +323,70 @@ func (v *viewer) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 		s.load.Unlock()
 		return acp.LoadSessionResponse{}, err
 	}
-	// Read stored updates without holding d.mu, then catch up any tail events
-	// and attach atomically under d.mu.
-	events, lastSeq, err := d.store.Events(ctx, s.id, 0)
-	if err != nil {
-		s.load.Unlock()
-		return acp.LoadSessionResponse{}, err
-	}
-	d.mu.Lock()
-	delta, _, err := d.store.Events(ctx, s.id, lastSeq)
-	if err != nil {
+	// Stream historical events outside d.mu with bounded backpressure, then
+	// hand off atomically to live updates under d.mu once the tail is small.
+	var lastSeq int64
+	var resp acp.LoadSessionResponse
+	var written chan struct{}
+	for {
+		events, nextSeq, err := d.store.Events(ctx, s.id, lastSeq)
+		if err != nil {
+			s.load.Unlock()
+			return acp.LoadSessionResponse{}, err
+		}
+		if len(events) > 0 {
+			if err := v.streamReplay(ctx, s.id, events); err != nil {
+				s.load.Unlock()
+				return acp.LoadSessionResponse{}, err
+			}
+			lastSeq = nextSeq
+		}
+		d.mu.Lock()
+		if s.deleted {
+			d.mu.Unlock()
+			s.load.Unlock()
+			return acp.LoadSessionResponse{}, acp.NewResourceNotFound(map[string]any{"sessionId": s.id, "error": "session was deleted"})
+		}
+		delta, deltaSeq, err := d.store.Events(ctx, s.id, lastSeq)
+		if err != nil {
+			d.mu.Unlock()
+			s.load.Unlock()
+			return acp.LoadSessionResponse{}, err
+		}
+		if len(delta) > replayBatchSize {
+			d.mu.Unlock()
+			if err := v.streamReplay(ctx, s.id, delta); err != nil {
+				s.load.Unlock()
+				return acp.LoadSessionResponse{}, err
+			}
+			lastSeq = deltaSeq
+			continue
+		}
+		for _, u := range delta {
+			if !v.enqueueReplay(acp.SessionNotification{SessionId: s.id, Update: u}) {
+				d.mu.Unlock()
+				s.load.Unlock()
+				return acp.LoadSessionResponse{}, net.ErrClosed
+			}
+		}
+		d.attachLocked(s, v)
+		resp = acp.LoadSessionResponse{ConfigOptions: s.config, Modes: cloneModes(s.modes)}
+		// ACP has the agent replay a session before answering session/load.
+		// Wait until the queued replay is written, so the client can treat
+		// the response as the end of the replay.
+		written = make(chan struct{})
+		v.enqueueReplay(written)
 		d.mu.Unlock()
-		s.load.Unlock()
-		return acp.LoadSessionResponse{}, err
+		break
 	}
-	for _, u := range events {
-		v.notify(acp.SessionNotification{SessionId: s.id, Update: u})
-	}
-	for _, u := range delta {
-		v.notify(acp.SessionNotification{SessionId: s.id, Update: u})
-	}
-	d.attachLocked(s, v)
-	resp := acp.LoadSessionResponse{ConfigOptions: s.config, Modes: cloneModes(s.modes)}
-	// ACP has the agent replay a session before answering session/load.
-	// Wait until the queued replay is written, so the client can treat
-	// the response as the end of the replay.
-	written := make(chan struct{})
-	v.enqueue(written)
-	d.mu.Unlock()
 	s.load.Unlock()
 	select {
 	case <-written:
+		if v.isClosed() {
+			return acp.LoadSessionResponse{}, net.ErrClosed
+		}
 	case <-v.conn.Done():
+		return acp.LoadSessionResponse{}, net.ErrClosed
 	case <-ctx.Done():
 		return acp.LoadSessionResponse{}, ctx.Err()
 	}
@@ -332,6 +413,10 @@ func (d *Daemon) ensureLiveLocked(ctx context.Context, s *session, profile strin
 	}
 	profile = p.Name
 	d.mu.Lock()
+	if s.deleted {
+		d.mu.Unlock()
+		return acp.NewResourceNotFound(map[string]any{"sessionId": s.id, "error": "session was deleted"})
+	}
 	owner := s.profile
 	d.mu.Unlock()
 	if owner == "" {
@@ -455,6 +540,12 @@ func (v *viewer) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	}
 	s.turn.Lock()
 	defer s.turn.Unlock()
+	d.mu.Lock()
+	if s.deleted {
+		d.mu.Unlock()
+		return acp.PromptResponse{}, acp.NewResourceNotFound(map[string]any{"sessionId": p.SessionId, "error": "session was deleted"})
+	}
+	d.mu.Unlock()
 	if err := d.ensureLive(ctx, s, v.getProfile(), nil); err != nil {
 		return acp.PromptResponse{}, err
 	}
@@ -585,25 +676,52 @@ func (v *viewer) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (a
 }
 
 func (v *viewer) DeleteSession(ctx context.Context, p acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
-	up, err := v.d.agent(v.getProfile())
+	d := v.d
+	up, err := d.agent(v.getProfile())
 	if err != nil {
 		return acp.DeleteSessionResponse{}, err
 	}
-	resp, err := up.conn.DeleteSession(ctx, p)
-	if err != nil {
-		return resp, err
-	}
-	if err := v.d.store.Delete(v.d.ctx, p.SessionId); err != nil {
-		v.d.log.Warn("delete stored session", "session", p.SessionId, "err", err)
-	}
-	v.d.mu.Lock()
-	if s := v.d.sessions[p.SessionId]; s != nil {
+	// Serialize with any overlapping turn or load on this session so queued
+	// work cannot resurrect deleted rows after deletion completes.
+	d.mu.Lock()
+	s := d.sessionLocked(p.SessionId, "")
+	d.mu.Unlock()
+	s.turn.Lock()
+	defer s.turn.Unlock()
+	s.load.Lock()
+	defer s.load.Unlock()
+
+	d.mu.Lock()
+	alreadyDeletedUpstream := s.upstreamDeleted
+	d.mu.Unlock()
+
+	var resp acp.DeleteSessionResponse
+	if !alreadyDeletedUpstream {
+		resp, err = up.conn.DeleteSession(ctx, p)
+		if err != nil {
+			return resp, err
+		}
+		d.mu.Lock()
+		s.upstreamDeleted = true
+		s.deleted = true
 		for vw := range s.viewers {
 			delete(vw.sessions, p.SessionId)
 		}
-		delete(v.d.sessions, p.SessionId)
+		clear(s.viewers)
+		d.mu.Unlock()
 	}
-	v.d.mu.Unlock()
+	if err := d.store.Delete(d.ctx, p.SessionId); err != nil {
+		d.log.Warn("delete stored session", "session", p.SessionId, "err", err)
+		return resp, acp.NewInternalError(map[string]any{
+			"sessionId": p.SessionId,
+			"error":     fmt.Sprintf("deleted upstream session, but local store cleanup failed (retry delete): %v", err),
+		})
+	}
+	d.mu.Lock()
+	if d.sessions[p.SessionId] == s {
+		delete(d.sessions, p.SessionId)
+	}
+	d.mu.Unlock()
 	return resp, nil
 }
 

@@ -94,7 +94,6 @@ func (p *Process) Stop(grace time.Duration) {
 	if p.Cmd == nil {
 		return
 	}
-	_ = p.Stdout.Close()
 	select {
 	case <-p.Exited:
 	case <-time.After(grace):

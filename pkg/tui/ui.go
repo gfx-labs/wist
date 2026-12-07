@@ -49,6 +49,7 @@ type UI struct {
 	forkPromptOK   bool
 	connected      bool // initialize finished
 	session        acp.SessionId
+	sessionGen     uint64 // incremented on every resetSession to ignore superseded loads
 	lastSession    string
 	title          string
 	options        []acp.SessionConfigOption
@@ -452,19 +453,26 @@ func (u *UI) adoptSession(resp acp.NewSessionResponse) {
 func (u *UI) loadSession(id acp.SessionId) bool {
 	// Updates replayed during load arrive before the response, so the
 	// transcript is reset first.
-	done := make(chan string, 1)
+	type snap struct {
+		cwd string
+		gen uint64
+	}
+	done := make(chan snap, 1)
 	u.post(func(u *UI) {
 		u.resetSession(id)
-		done <- u.opts.Cwd
+		done <- snap{cwd: u.opts.Cwd, gen: u.sessionGen}
 	})
-	var cwd string
+	var s snap
 	select {
-	case cwd = <-done:
+	case s = <-done:
 	case <-u.ctx.Done():
 		return false
 	}
-	resp, err := u.conn.LoadSession(u.ctx, acp.LoadSessionRequest{SessionId: id, Cwd: cwd, McpServers: []acp.McpServer{}})
+	resp, err := u.conn.LoadSession(u.ctx, acp.LoadSessionRequest{SessionId: id, Cwd: s.cwd, McpServers: []acp.McpServer{}})
 	u.post(func(u *UI) {
+		if u.sessionGen != s.gen {
+			return // superseded by a newer session switch
+		}
 		if err != nil {
 			u.errorf("load session %s: %v", id, agent.AuthError(err, u.init))
 			if u.session == id {
@@ -484,6 +492,7 @@ func (u *UI) loadSession(id acp.SessionId) bool {
 }
 
 func (u *UI) resetSession(id acp.SessionId) {
+	u.sessionGen++
 	u.session = id
 	u.lastSession = string(id)
 	u.blocks = nil
@@ -681,18 +690,24 @@ func (u *UI) submit(text string) {
 		u.addBlock(&block{kind: kindUser, text: text, queued: true})
 		return
 	}
-	shown := text
-	for _, a := range u.images {
-		shown += "\n" + u.storeAttachment(a)
-	}
+	atts := slices.Clone(u.images)
 	if u.session == "" {
-		// Adopting the new session resets the transcript, so the prompt
-		// line goes in once the session exists.
-		u.newSessionTurn(text, shown)
+		// Adopting the new session resets the transcript and image store, so
+		// attachments are registered in u.imgs after adoptSession runs.
+		u.newSessionTurn(text, atts)
 		return
 	}
+	shown := u.shownWithAttachments(text, atts)
 	u.addBlock(&block{kind: kindUser, text: shown})
 	u.startTurn(text)
+}
+
+func (u *UI) shownWithAttachments(text string, atts []attachment) string {
+	shown := text
+	for _, a := range atts {
+		shown += "\n" + u.storeAttachment(a)
+	}
+	return shown
 }
 
 func (u *UI) startTurn(text string) {
@@ -709,7 +724,7 @@ func (u *UI) startTurn(text string) {
 
 // newSessionTurn creates the session this window starts with and sends the
 // prompt that started it.
-func (u *UI) newSessionTurn(text, shown string) {
+func (u *UI) newSessionTurn(text string, atts []attachment) {
 	u.busy = true
 	u.turnStart = time.Now()
 	u.scroll = 0
@@ -722,6 +737,7 @@ func (u *UI) newSessionTurn(text, shown string) {
 		u.post(func(u *UI) {
 			if resp.SessionId != "" {
 				u.adoptSession(resp)
+				shown := u.shownWithAttachments(text, atts)
 				u.addBlock(&block{kind: kindUser, text: shown})
 			}
 			if err != nil {

@@ -53,11 +53,13 @@ type Daemon struct {
 
 // upstream is one agent process and the ACP connection to it.
 type upstream struct {
-	profile agent.Profile
-	proc    *agent.Process
-	conn    *acp.ClientSideConnection
-	init    acp.InitializeResponse
-	cancel  context.CancelFunc
+	profile  agent.Profile
+	proc     *agent.Process
+	conn     *acp.ClientSideConnection
+	init     acp.InitializeResponse
+	cancel   context.CancelFunc
+	stopOnce sync.Once
+	dead     bool // set under d.mu when Serve exits
 }
 
 // session is the daemon's view of one agent session.
@@ -72,8 +74,12 @@ type session struct {
 	config  []acp.SessionConfigOption
 	modes   *acp.SessionModeState
 	busy    bool
-	viewers map[*viewer]struct{}
-	perms   map[*permission]struct{}
+	deleted bool // set under d.mu once upstream delete succeeds
+	// upstreamDeleted remembers that the agent already deleted the session
+	// so a retried DeleteSession after a local SQLite failure skips the RPC.
+	upstreamDeleted bool
+	viewers         map[*viewer]struct{}
+	perms           map[*permission]struct{}
 	// quiet is set while the agent replays the session into replay;
 	// attached viewers already have that transcript, and the store is
 	// replaced atomically once LoadSession succeeds.
@@ -133,7 +139,9 @@ func Run(ctx context.Context, o Options) error {
 		ups:      map[string]*upstream{},
 		profMu:   map[string]*sync.Mutex{},
 	}
+	teardownDone := make(chan struct{})
 	go func() {
+		defer close(teardownDone)
 		<-ctx.Done()
 		_ = ln.Close()
 		// Tear down upstreams before wg.Wait so detached towa_socket prompts
@@ -149,6 +157,8 @@ func Run(ctx context.Context, o Options) error {
 		}
 		wg.Go(func() { d.serve(c) })
 	}
+	shutdown()
+	<-teardownDone
 	wg.Wait()
 	d.stopAllUpstreams()
 	return nil
@@ -195,6 +205,31 @@ func (d *Daemon) currentProfile(up *upstream) agent.Profile {
 	return p
 }
 
+// publishUpstream installs up as name's active upstream only if the daemon
+// is still running and up's connection is still alive. If rejected, up is
+// stopped before returning an error.
+func (d *Daemon) publishUpstream(name string, up *upstream) error {
+	d.mu.Lock()
+	if d.ctx.Err() != nil {
+		d.mu.Unlock()
+		up.stop()
+		return d.ctx.Err()
+	}
+	select {
+	case <-up.conn.Done():
+		up.dead = true
+	default:
+	}
+	if up.dead {
+		d.mu.Unlock()
+		up.stop()
+		return fmt.Errorf("agent %q disconnected during startup", name)
+	}
+	d.ups[name] = up
+	d.mu.Unlock()
+	return nil
+}
+
 // agent returns the running agent of the profile, starting it when there
 // is none. Startup is serialized per profile so d.mu is never held across
 // subprocess launch or Initialize RPCs.
@@ -225,22 +260,25 @@ func (d *Daemon) agent(profile string) (*upstream, error) {
 	if err != nil {
 		return nil, err
 	}
-	d.mu.Lock()
-	if d.ctx.Err() != nil {
-		d.mu.Unlock()
-		up.stop()
-		return nil, d.ctx.Err()
+	if err := d.publishUpstream(p.Name, up); err != nil {
+		return nil, err
 	}
-	d.ups[p.Name] = up
-	d.mu.Unlock()
 	return up, nil
 }
 
 func (d *Daemon) start(p agent.Profile) (*upstream, error) {
-	ctx, cancel := context.WithCancel(d.ctx)
+	// upCtx owns the upstream's Serve loop and is cancelled only by up.stop(),
+	// so daemon shutdown cancels it through stopAllUpstreams rather than racing
+	// with Serve's cleanup goroutine over d.ups.
+	upCtx, cancel := context.WithCancel(context.Background())
+	startCtx := upCtx
+	if p.TowaSocket != "" {
+		// Socket dial/poll must abort immediately if the daemon shuts down.
+		startCtx = d.ctx
+	}
 	o := p.Options("", "")
 	d.log.Info("starting agent", "profile", p.Name, "command", p.Command)
-	proc, err := agent.Start(ctx, o)
+	proc, err := agent.Start(startCtx, o)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -248,16 +286,21 @@ func (d *Daemon) start(p agent.Profile) (*upstream, error) {
 	up := &upstream{profile: p, proc: proc, cancel: cancel}
 	up.conn = acp.NewClientSideConnection(&client{d: d, up: up}, proc.Stdin, proc.Stdout, d.log)
 	go func() {
-		err := up.conn.Serve(ctx)
+		err := up.conn.Serve(upCtx)
 		d.log.Info("agent connection closed", "profile", p.Name, "err", err)
 		d.mu.Lock()
+		up.dead = true
 		if d.ups[p.Name] == up {
 			delete(d.ups, p.Name)
 		}
 		d.mu.Unlock()
+		// Reap and close log on unexpected disconnect (idempotent via stopOnce).
+		up.stop()
 	}()
 	title := "wist"
-	up.init, err = up.conn.Initialize(ctx, acp.InitializeRequest{
+	initCtx, cancelInit := context.WithCancel(d.ctx)
+	defer cancelInit()
+	up.init, err = up.conn.Initialize(initCtx, acp.InitializeRequest{
 		ProtocolVersion: acp.ProtocolVersionNumber,
 		ClientInfo:      &acp.Implementation{Name: "wist", Title: &title, Version: "0.1.0"},
 		ClientCapabilities: acp.ClientCapabilities{
@@ -277,8 +320,12 @@ func (d *Daemon) start(p agent.Profile) (*upstream, error) {
 }
 
 func (u *upstream) stop() {
-	u.cancel()
-	u.proc.Stop(2 * time.Second)
+	u.stopOnce.Do(func() {
+		// Close stdin and wait for graceful exit before cancelling upCtx,
+		// except for socket connections where closing stdin closes the conn.
+		u.proc.Stop(2 * time.Second)
+		u.cancel()
+	})
 }
 
 // reload restarts the profile's agent so it reads its config again.
@@ -309,15 +356,7 @@ func (d *Daemon) reload(profile string) error {
 	if err != nil {
 		return err
 	}
-	d.mu.Lock()
-	if d.ctx.Err() != nil {
-		d.mu.Unlock()
-		up.stop()
-		return d.ctx.Err()
-	}
-	d.ups[p.Name] = up
-	d.mu.Unlock()
-	return nil
+	return d.publishUpstream(p.Name, up)
 }
 
 // sessionLocked returns the session, creating it. d.mu must be held.
@@ -478,6 +517,9 @@ func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 	d := c.d
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if s := d.sessions[n.SessionId]; s != nil && s.deleted {
+		return nil
+	}
 	s := d.sessionLocked(n.SessionId, "")
 	s.profile = c.up.profile.Name
 	if s.quiet {

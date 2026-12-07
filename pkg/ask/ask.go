@@ -340,7 +340,14 @@ func (r *runner) run(ctx context.Context) (res Result, err error) {
 			}
 			return err
 		}); err != nil {
-			if set.optional {
+			if ctx.Err() != nil {
+				return res, context.Cause(ctx)
+			}
+			if r.connDead {
+				return res, err
+			}
+			var rpcErr *acp.RequestError
+			if set.optional && errors.As(err, &rpcErr) {
 				r.out.line(yellow, fmt.Sprintf("profile option %s=%q: %v; skipping", set.flag, set.value, err))
 				continue
 			}
@@ -348,6 +355,16 @@ func (r *runner) run(ctx context.Context) (res Result, err error) {
 		}
 	}
 	res.Model = r.model()
+
+	if ctx.Err() != nil {
+		return res, context.Cause(ctx)
+	}
+	select {
+	case err := <-served:
+		r.connDead = true
+		return res, r.died(err)
+	default:
+	}
 
 	prompt := []acp.ContentBlock{{Text: &acp.ContentBlockText{Text: r.o.Prompt}}}
 	for _, im := range images {

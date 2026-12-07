@@ -55,7 +55,7 @@ func TestSignedOutAgent(t *testing.T) {
 			}
 			u.connect(ctx, "", "", false)
 			apply()
-			u.newSessionTurn("hi", "hi")
+			u.newSessionTurn("hi", nil)
 			apply()
 			if u.busy || u.session != "" || !strings.Contains(u.last().text, tc.guidance) {
 				t.Fatalf("expected sign-in guidance and idle window, got %q (busy=%v)", u.last().text, u.busy)
