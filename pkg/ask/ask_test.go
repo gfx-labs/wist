@@ -2,15 +2,78 @@ package ask
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	acp "github.com/gfx-labs/go-acp"
+	"github.com/gfx-labs/wist/pkg/agent"
 )
+
+const askFakeAgentEnv = "WIST_ASK_TEST_AGENT"
+
+func TestMain(m *testing.M) {
+	if mode := os.Getenv(askFakeAgentEnv); mode != "" {
+		runAskFakeAgent(mode)
+		return
+	}
+	os.Exit(m.Run())
+}
+
+type askFakeAgent struct {
+	acp.Agent
+	mode       string
+	promptFile string
+}
+
+func runAskFakeAgent(mode string) {
+	a := &askFakeAgent{mode: mode, promptFile: os.Getenv("WIST_ASK_TEST_PROMPT_FILE")}
+	conn := acp.NewAgentSideConnection(a, os.Stdout, os.Stdin, nil)
+	_ = conn.Serve(context.Background())
+}
+
+func (a *askFakeAgent) Initialize(context.Context, acp.InitializeRequest) (acp.InitializeResponse, error) {
+	return acp.InitializeResponse{ProtocolVersion: acp.ProtocolVersionNumber}, nil
+}
+
+func (a *askFakeAgent) NewSession(context.Context, acp.NewSessionRequest) (acp.NewSessionResponse, error) {
+	model := acp.SessionConfigOptionCategoryModel
+	return acp.NewSessionResponse{
+		SessionId: "s1",
+		ConfigOptions: []acp.SessionConfigOption{{Select: &acp.SessionConfigOptionSelect{
+			Id: "model", Name: "Model", Category: &model, CurrentValue: "m",
+			Options: acp.SessionConfigSelectOptions{Ungrouped: &acp.SessionConfigSelectOptionsUngrouped{
+				{Value: "m", Name: "m"},
+				{Value: "big", Name: "big"},
+			}},
+		}}},
+	}, nil
+}
+
+func (a *askFakeAgent) SetSessionConfigOption(ctx context.Context, _ acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
+	switch a.mode {
+	case "hang-option":
+		<-ctx.Done()
+		return acp.SetSessionConfigOptionResponse{}, ctx.Err()
+	case "reject-option":
+		return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(map[string]any{"error": "rejected"})
+	}
+	return acp.SetSessionConfigOptionResponse{}, nil
+}
+
+func (a *askFakeAgent) Prompt(_ context.Context, _ acp.PromptRequest) (acp.PromptResponse, error) {
+	if a.promptFile != "" {
+		_ = os.WriteFile(a.promptFile, []byte("prompted"), 0o600)
+	}
+	return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+}
 
 func TestBuildPrompt(t *testing.T) {
 	cases := []struct {
@@ -169,6 +232,11 @@ func TestLatestSession(t *testing.T) {
 	if got != "new" {
 		t.Errorf("LatestSession = %q", got)
 	}
+	// Mixed timezone offsets: 2026-03-01T01:00:00-08:00 == 09:00Z > 05:00Z.
+	tz := LatestSession([]acp.SessionInfo{s("utc", "2026-03-01T05:00:00Z"), s("pst", "2026-03-01T01:00:00-08:00")})
+	if tz != "pst" {
+		t.Errorf("LatestSession mixed tz = %q, want pst", tz)
+	}
 	if LatestSession(nil) != "" {
 		t.Error("empty list")
 	}
@@ -221,5 +289,67 @@ func TestStreamingAndSteps(t *testing.T) {
 	}
 	if len(res.ToolCalls) != 1 || res.ToolCalls[0].Status != "completed" || res.ToolCalls[0].Kind != "read" {
 		t.Errorf("tool calls %+v", res.ToolCalls)
+	}
+}
+
+// TestDefaultOptionCancelSkipsPrompt verifies caller cancellation during
+// optional profile default setup aborts without dispatching Prompt, while an
+// ACP agent rejection still skips the default and runs Prompt.
+func TestDefaultOptionCancelSkipsPrompt(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+
+	// 1. Timeout/cancel during optional default setup must not dispatch Prompt.
+	promptMarker := filepath.Join(dir, "prompt-sent")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	go func() {
+		time.Sleep(80 * time.Millisecond)
+		cancel(Interrupted{Signal: os.Interrupt})
+	}()
+	_, err = Run(ctx, Options{
+		Options: agent.Options{
+			Bin: self,
+			Env: []string{askFakeAgentEnv + "=hang-option", "WIST_ASK_TEST_PROMPT_FILE=" + promptMarker},
+			Cwd: dir,
+			Log: filepath.Join(dir, "agent.log"),
+		},
+		Prompt:       "do not run",
+		DefaultModel: "big",
+		Stdout:       io.Discard,
+		Stderr:       io.Discard,
+		TTY:          &TTYInfo{},
+	})
+	var intr Interrupted
+	if !errors.As(err, &intr) {
+		t.Fatalf("expected Interrupted error, got %v", err)
+	}
+	if _, statErr := os.Stat(promptMarker); statErr == nil {
+		t.Fatal("Prompt was dispatched after caller cancellation during default-option setup")
+	}
+
+	// 2. Agent RPC rejection of optional default skips and still dispatches Prompt.
+	promptMarker2 := filepath.Join(dir, "prompt-sent-2")
+	res, err := Run(t.Context(), Options{
+		Options: agent.Options{
+			Bin: self,
+			Env: []string{askFakeAgentEnv + "=reject-option", "WIST_ASK_TEST_PROMPT_FILE=" + promptMarker2},
+			Cwd: dir,
+			Log: filepath.Join(dir, "agent2.log"),
+		},
+		Prompt:       "run anyway",
+		DefaultModel: "big",
+		Stdout:       io.Discard,
+		Stderr:       io.Discard,
+		TTY:          &TTYInfo{},
+	})
+	if err != nil || res.StopReason != "end_turn" {
+		t.Fatalf("expected rejected optional default to skip and succeed, got res=%+v err=%v", res, err)
+	}
+	if _, statErr := os.Stat(promptMarker2); statErr != nil {
+		t.Fatalf("Prompt was not dispatched after skipped default option: %v", statErr)
 	}
 }

@@ -1,10 +1,12 @@
 package termimg
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Protocol is a way to show images in a terminal.
@@ -40,7 +42,9 @@ func Detect() (Protocol, bool) {
 	var features string
 	if tmux {
 		// TERM and TERM_PROGRAM name tmux here: ask it for the outer terminal.
-		out, err := exec.Command("tmux", "display", "-p", "#{client_termname}\t#{client_termtype}\t#{client_termfeatures}").Output()
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		out, err := exec.CommandContext(ctx, "tmux", "display", "-p", "#{client_termname}\t#{client_termtype}\t#{client_termfeatures}").Output()
+		cancel()
 		if err == nil {
 			name, rest, _ := strings.Cut(strings.TrimRight(string(out), "\r\n"), "\t")
 			typ, caps, _ := strings.Cut(rest, "\t")

@@ -27,7 +27,7 @@ func DesktopCmd(goos, title, body string, look func(string) (string, error)) []s
 		}
 	default:
 		if _, err := look("notify-send"); err == nil {
-			return []string{"notify-send", "--app-name=wist", title, body}
+			return []string{"notify-send", "--app-name=wist", "--", title, body}
 		}
 	}
 	return nil

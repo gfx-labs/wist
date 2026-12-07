@@ -9,8 +9,8 @@ import (
 	"github.com/rivo/uniseg"
 )
 
-// renderState is the rendering features' state. There is one UI, so it is
-// a package-level value rather than a field on UI.
+// renderState holds per-window rendering feature state (selection, search,
+// side panel and rendered transcript geometry).
 type renderState struct {
 	dragMouse bool
 
@@ -24,7 +24,17 @@ type renderState struct {
 	panel  panelState
 }
 
-var rs renderState
+func (r *renderState) resetSession() {
+	r.sel = selection{}
+	r.search = searchState{}
+	r.panel.pinned = ""
+	r.panel.scroll = 0
+	r.panel.cacheKey = ""
+	r.panel.cacheLines = nil
+	if r.panel.mode == "image" {
+		r.panel.mode = ""
+	}
+}
 
 type viewGeom struct {
 	top, bottom   int // screen rows of the transcript area
@@ -133,16 +143,16 @@ func selectedText(lines []render.Line, a, b pos) string {
 
 // numberCodes assigns hotkey numbers to closed code blocks whose header is
 // on screen, newest first. With none on screen, all closed blocks count.
-func numberCodes() []*codeEntry {
+func (u *UI) numberCodes() []*codeEntry {
 	var vis, all []*codeEntry
-	for i := len(rs.codes) - 1; i >= 0; i-- {
-		c := &rs.codes[i]
+	for i := len(u.rs.codes) - 1; i >= 0; i-- {
+		c := &u.rs.codes[i]
 		c.num = 0
 		if !c.ref.Closed {
 			continue
 		}
 		all = append(all, c)
-		if c.line >= rs.view.start && c.line < rs.view.end {
+		if c.line >= u.rs.view.start && c.line < u.rs.view.end {
 			vis = append(vis, c)
 		}
 	}
@@ -158,7 +168,7 @@ func numberCodes() []*codeEntry {
 }
 
 func (u *UI) copyCode(n int) {
-	list := numberCodes()
+	list := u.numberCodes()
 	if n < 1 || n > len(list) {
 		if len(list) == 0 {
 			u.notify("no finished code blocks")
@@ -187,26 +197,26 @@ func (u *UI) copyCodeEntry(c *codeEntry) {
 // numbers, search hits and the mouse selection.
 func (u *UI) decorateTranscript() {
 	sc := u.sc
-	v := rs.view
-	numberCodes()
-	for _, c := range rs.codes {
+	v := u.rs.view
+	u.numberCodes()
+	for _, c := range u.rs.codes {
 		if c.num == 0 || c.line < v.start || c.line >= v.end {
 			continue
 		}
 		y := v.top + c.line - v.start
 		badge := fmt.Sprintf(" alt+%d ", c.num)
-		x := v.x + rs.lines[c.line].Width() - uniseg.StringWidth(render.CopyLabel) - uniseg.StringWidth(badge)
+		x := v.x + u.rs.lines[c.line].Width() - uniseg.StringWidth(render.CopyLabel) - uniseg.StringWidth(badge)
 		if x > v.x+12 {
 			render.DrawStr(sc, x, y, v.w, badge, render.StFaint)
 		}
 	}
-	if rs.search.open {
+	if u.rs.search.open {
 		u.searchMatches()
-		for i, m := range rs.search.matches {
+		for i, m := range u.rs.search.matches {
 			if m.line < v.start || m.line >= v.end {
 				continue
 			}
-			cur := i == rs.search.cur
+			cur := i == u.rs.search.cur
 			restyle(sc, v.x+m.col, v.top+m.line-v.start, m.n, func(old tcell.Style) tcell.Style {
 				if cur {
 					return tcell.StyleDefault.Background(render.CYellow).Foreground(tcell.ColorBlack).Bold(true).Underline(tcell.UnderlineStyleDouble, tcell.ColorBlack)
@@ -216,8 +226,8 @@ func (u *UI) decorateTranscript() {
 			})
 		}
 	}
-	if rs.sel.active {
-		a, b := rs.sel.a, rs.sel.b
+	if u.rs.sel.active {
+		a, b := u.rs.sel.a, u.rs.sel.b
 		if b.less(a) {
 			a, b = b, a
 		}
@@ -256,11 +266,11 @@ type searchState struct {
 const maxMatches = 2000
 
 func (u *UI) openSearch(q string) {
-	rs.search.open, rs.search.editing = true, true
+	u.rs.search.open, u.rs.search.editing = true, true
 	if q = strings.TrimSpace(q); q != "" {
-		rs.search.query = []rune(q)
-		rs.search.editing = false
-		rs.search.key = ""
+		u.rs.search.query = []rune(q)
+		u.rs.search.editing = false
+		u.rs.search.key = ""
 		u.searchMatches()
 		u.jumpMatch(0, true)
 	}
@@ -268,17 +278,17 @@ func (u *UI) openSearch(q string) {
 
 // searchMatches recomputes hits when the query or transcript changed.
 func (u *UI) searchMatches() {
-	q := strings.ToLower(string(rs.search.query))
-	key := fmt.Sprintf("%s\x00%d\x00%d", q, len(rs.lines), rs.view.w)
-	if key == rs.search.key {
+	q := strings.ToLower(string(u.rs.search.query))
+	key := fmt.Sprintf("%s\x00%d\x00%d", q, len(u.rs.lines), u.rs.view.w)
+	if key == u.rs.search.key {
 		return
 	}
-	rs.search.key = key
-	rs.search.matches = rs.search.matches[:0]
+	u.rs.search.key = key
+	u.rs.search.matches = u.rs.search.matches[:0]
 	if q == "" {
 		return
 	}
-	for li, l := range rs.lines {
+	for li, l := range u.rs.lines {
 		var b strings.Builder
 		for _, s := range l {
 			b.WriteString(s.Text)
@@ -291,34 +301,34 @@ func (u *UI) searchMatches() {
 				break
 			}
 			col := uniseg.StringWidth(text[:off+i])
-			rs.search.matches = append(rs.search.matches, match{li, col, uniseg.StringWidth(q)})
+			u.rs.search.matches = append(u.rs.search.matches, match{li, col, uniseg.StringWidth(q)})
 			off += i + len(q)
-			if len(rs.search.matches) >= maxMatches {
+			if len(u.rs.search.matches) >= maxMatches {
 				return
 			}
 		}
 	}
-	if rs.search.cur >= len(rs.search.matches) {
-		rs.search.cur = max(0, len(rs.search.matches)-1)
+	if u.rs.search.cur >= len(u.rs.search.matches) {
+		u.rs.search.cur = max(0, len(u.rs.search.matches)-1)
 	}
 }
 
 // jumpMatch moves to the next (dir 1) or previous (-1) match and scrolls it
 // into view. fromBottom starts at the newest match.
 func (u *UI) jumpMatch(dir int, fromBottom bool) {
-	ms := rs.search.matches
+	ms := u.rs.search.matches
 	if len(ms) == 0 {
 		u.notify("no matches")
 		return
 	}
 	switch {
 	case fromBottom:
-		rs.search.cur = len(ms) - 1
+		u.rs.search.cur = len(ms) - 1
 	default:
-		rs.search.cur = (rs.search.cur + dir + len(ms)) % len(ms)
+		u.rs.search.cur = (u.rs.search.cur + dir + len(ms)) % len(ms)
 	}
-	m := ms[rs.search.cur]
-	v := rs.view
+	m := ms[u.rs.search.cur]
+	v := u.rs.view
 	if m.line < v.start || m.line >= v.end || fromBottom {
 		start := max(0, m.line-v.height/2)
 		u.scroll = max(0, v.total-v.height-start)
@@ -326,7 +336,7 @@ func (u *UI) jumpMatch(dir int, fromBottom bool) {
 }
 
 func (u *UI) searchKey(ev *tcell.EventKey) bool {
-	s := &rs.search
+	s := &u.rs.search
 	switch ev.Key() {
 	case tcell.KeyEscape:
 		*s = searchState{matches: s.matches[:0]}
@@ -393,22 +403,22 @@ func (u *UI) drawSearchBar(y, w int) {
 	bg := tcell.StyleDefault.Background(render.CPanelBg).Foreground(render.CText)
 	render.Fill(sc, 0, y, w, bg)
 	x := render.DrawStr(sc, 1, y, w, "⌕ ", bg.Foreground(render.CAccent))
-	x = render.DrawStr(sc, x, y, w-30, string(rs.search.query), bg.Bold(true))
-	if rs.search.editing {
+	x = render.DrawStr(sc, x, y, w-30, string(u.rs.search.query), bg.Bold(true))
+	if u.rs.search.editing {
 		sc.SetContent(x, y, '▏', nil, bg.Foreground(render.CAccent))
 	}
 	info := "no matches"
-	if n := len(rs.search.matches); n > 0 {
-		info = fmt.Sprintf("%d/%d", rs.search.cur+1, n)
+	if n := len(u.rs.search.matches); n > 0 {
+		info = fmt.Sprintf("%d/%d", u.rs.search.cur+1, n)
 		if n >= maxMatches {
 			info += "+"
 		}
 	}
 	hint := "  enter next · esc close"
-	if !rs.search.editing {
+	if !u.rs.search.editing {
 		hint = "  n/N enter ↑↓ · / edit · esc"
 	}
-	if len(rs.search.query) == 0 {
+	if len(u.rs.search.query) == 0 {
 		info = "type to search"
 	}
 	r := info + hint

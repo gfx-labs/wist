@@ -5,6 +5,7 @@ package attach
 import (
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -46,6 +47,7 @@ func File(p string) (Image, error) {
 	if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(p, "~/") {
 		p = filepath.Join(home, p[2:])
 	}
+	// Stat before Open so a FIFO cannot block open(2) waiting for a writer.
 	st, err := os.Stat(p)
 	if err != nil {
 		return Image{}, err
@@ -53,12 +55,28 @@ func File(p string) (Image, error) {
 	if st.IsDir() {
 		return Image{}, fmt.Errorf("%s is a directory", p)
 	}
+	if !st.Mode().IsRegular() {
+		return Image{}, fmt.Errorf("%s is not a regular file", p)
+	}
 	if st.Size() > MaxBytes {
 		return Image{}, fmt.Errorf("%s is %d MB, over the %d MB limit", filepath.Base(p), st.Size()>>20, MaxBytes>>20)
 	}
-	data, err := os.ReadFile(p)
+	f, err := os.Open(p)
 	if err != nil {
 		return Image{}, err
+	}
+	defer func() { _ = f.Close() }()
+	if fst, err := f.Stat(); err != nil {
+		return Image{}, err
+	} else if !fst.Mode().IsRegular() {
+		return Image{}, fmt.Errorf("%s is not a regular file", p)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, MaxBytes+1))
+	if err != nil {
+		return Image{}, err
+	}
+	if len(data) > MaxBytes {
+		return Image{}, fmt.Errorf("%s is over the %d MB limit", filepath.Base(p), MaxBytes>>20)
 	}
 	mime := Mime(data)
 	if mime == "" {

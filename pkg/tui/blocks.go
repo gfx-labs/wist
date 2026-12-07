@@ -11,6 +11,7 @@ import (
 	"github.com/gdamore/tcell/v2"
 	acp "github.com/gfx-labs/go-acp"
 	"github.com/gfx-labs/wist/pkg/render"
+	"github.com/rivo/uniseg"
 )
 
 type blockKind int
@@ -104,7 +105,7 @@ func (b *block) dirty() { b.cacheW = -1 }
 // lines renders the block for width. showThinking and expandAll are UI
 // toggles that change how thoughts and tool output are shown; mode sets
 // how much of a tool call's body is drawn.
-func (b *block) lines(width int, expandAll bool, showThinking bool, mode toolOutputMode) []render.Line {
+func (b *block) lines(width int, expandAll bool, showThinking bool, mode toolOutputMode, imgs *imageStore) []render.Line {
 	exp := b.expanded || expandAll
 	if b.cacheW == width && b.cacheExp == exp && b.cacheMode == mode && b.kind != kindThought && b.status != acp.ToolCallStatusInProgress {
 		return b.cacheLines
@@ -141,7 +142,7 @@ func (b *block) lines(width int, expandAll bool, showThinking bool, mode toolOut
 			}
 		}
 	case kindTool:
-		out = b.toolLines(width, exp, mode)
+		out = b.toolLines(width, exp, mode, imgs)
 	case kindNotice:
 		out = render.Wrap([]render.Span{{Text: render.Clean(b.text), St: render.StYellow}}, width, render.Line{{Text: "⚑ ", St: render.StYellow}}, render.Line{{Text: "  ", St: render.StYellow}})
 	case kindError:
@@ -189,7 +190,7 @@ func spinner() string {
 	return spinnerFrames[int(time.Now().UnixMilli()/80)%len(spinnerFrames)]
 }
 
-func (b *block) toolLines(width int, exp bool, mode toolOutputMode) []render.Line {
+func (b *block) toolLines(width int, exp bool, mode toolOutputMode, imgs *imageStore) []render.Line {
 	var mark render.Span
 	switch b.status {
 	case acp.ToolCallStatusCompleted:
@@ -224,7 +225,7 @@ func (b *block) toolLines(width int, exp bool, mode toolOutputMode) []render.Lin
 		tst = errorStyle(tst)
 	}
 	head = append(head, render.Span{Text: t, St: tst})
-	if s := render.Truncate(summary, room-len([]rune(t))-1); s != "" && summary != "" {
+	if s := render.Truncate(summary, room-uniseg.StringWidth(t)-1); s != "" && summary != "" {
 		head = append(head, render.Span{Text: " ", St: render.StDim})
 		sst := render.StDim
 		if len(b.locations) > 0 {
@@ -243,7 +244,7 @@ func (b *block) toolLines(width int, exp bool, mode toolOutputMode) []render.Lin
 		return out
 	}
 
-	body := b.bodyLines(width - 4)
+	body := b.bodyLines(width-4, imgs)
 	limit := 6
 	if b.status == acp.ToolCallStatusFailed {
 		limit = 12
@@ -279,14 +280,14 @@ func (b *block) summary() string {
 	return ""
 }
 
-func (b *block) bodyLines(width int) []render.Line {
+func (b *block) bodyLines(width int, imgs *imageStore) []render.Line {
 	var out []render.Line
 	for _, c := range b.content {
 		switch {
 		case c.Diff != nil:
 			out = append(out, diffLines(c.Diff, width)...)
 		case c.Content != nil:
-			text := contentText(c.Content.Content)
+			text := contentText(c.Content.Content, imgs)
 			text = strings.TrimRight(render.Clean(text), "\n")
 			if text == "" {
 				continue
@@ -301,7 +302,7 @@ func (b *block) bodyLines(width int) []render.Line {
 	return out
 }
 
-func contentText(c acp.ContentBlock) string {
+func contentText(c acp.ContentBlock, imgs *imageStore) string {
 	switch {
 	case c.Text != nil:
 		return c.Text.Text
@@ -313,7 +314,7 @@ func contentText(c acp.ContentBlock) string {
 		}
 		return "[resource]"
 	case c.Image != nil:
-		return imagePlaceholder(c.Image.MimeType, c.Image.Data)
+		return imagePlaceholder(imgs, c.Image.MimeType, c.Image.Data)
 	case c.Audio != nil:
 		return "[audio]"
 	}
@@ -370,7 +371,7 @@ func diffLines(d *acp.ToolCallContentDiff, width int) []render.Line {
 		}
 		text := render.Truncate(sign+o.text, width)
 		if o.kind != ' ' {
-			text += strings.Repeat(" ", max(0, width-len([]rune(text))))
+			text += strings.Repeat(" ", max(0, width-uniseg.StringWidth(text)))
 		}
 		out = append(out, render.Line{{Text: text, St: st}})
 	}

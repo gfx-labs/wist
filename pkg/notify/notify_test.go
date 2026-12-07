@@ -17,8 +17,9 @@ func TestDesktopNotifyCmd(t *testing.T) {
 			return "", errors.New("missing")
 		}
 	}
-	if got := DesktopCmd("linux", "t", "b", have("notify-send")); len(got) == 0 || got[0] != "notify-send" || got[len(got)-1] != "b" {
-		t.Fatalf("linux: %v", got)
+	gotLinux := DesktopCmd("linux", "-title", "b", have("notify-send"))
+	if len(gotLinux) != 5 || gotLinux[0] != "notify-send" || gotLinux[2] != "--" || gotLinux[3] != "-title" || gotLinux[4] != "b" {
+		t.Fatalf("linux: %v", gotLinux)
 	}
 	if got := DesktopCmd("linux", "t", "b", have()); got != nil {
 		t.Fatalf("linux without tool: %v", got)

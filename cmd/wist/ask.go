@@ -53,10 +53,10 @@ func askCommand(cfg config.Config) *cli.Command {
 			// flag names one; a resumed session keeps its own.
 			if f.Resume == "" {
 				if f.Model == "" {
-					f.Model = p.SessionOptions["model"]
+					f.DefaultModel = p.SessionOptions["model"]
 				}
 				if f.Mode == "" && !f.Ask && !f.Auto {
-					f.Mode = p.SessionOptions["mode"]
+					f.DefaultMode = p.SessionOptions["mode"]
 				}
 			}
 			f.Args = cmd.Args().Slice()
@@ -77,6 +77,7 @@ func runAsk(ctx context.Context, f ask.Flags) int {
 	defer cancel(nil)
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigs)
 	go func() {
 		s := <-sigs
 		cancel(ask.Interrupted{Signal: s})

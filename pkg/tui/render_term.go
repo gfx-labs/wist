@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -13,7 +14,7 @@ import (
 // Terminal capability handling: rune fallbacks, 256-color palette mapping
 // and the mode-tinted cursor. Done lazily on the first draw.
 
-var termState struct {
+type termCapState struct {
 	inited    bool
 	cursorKey string
 	w, h      int
@@ -33,8 +34,8 @@ var runeFallbacks = map[rune]string{
 
 func (u *UI) termInit() {
 	sc := u.sc
-	if !termState.inited {
-		termState.inited = true
+	if !u.term.inited {
+		u.term.inited = true
 		for r, s := range runeFallbacks {
 			if !sc.CanDisplay(r, false) {
 				sc.RegisterRuneFallback(r, s)
@@ -42,9 +43,9 @@ func (u *UI) termInit() {
 		}
 	}
 	render.SetColors(sc.Colors())
-	if w, h := sc.Size(); w != termState.w || h != termState.h {
-		termState.w, termState.h = w, h
-		gfx.invalidate()
+	if w, h := sc.Size(); w != u.term.w || h != u.term.h {
+		u.term.w, u.term.h = w, h
+		u.gfx.invalidate()
 	}
 }
 
@@ -61,10 +62,10 @@ func (u *UI) cursorTint() {
 		shape = tcell.CursorStyleSteadyBlock
 	}
 	key := strconv.Itoa(int(c)) + "/" + strconv.Itoa(int(shape))
-	if key == termState.cursorKey {
+	if key == u.term.cursorKey {
 		return
 	}
-	termState.cursorKey = key
+	u.term.cursorKey = key
 	u.sc.SetCursorStyle(shape, c)
 }
 
@@ -73,11 +74,11 @@ func errorStyle(st tcell.Style) tcell.Style {
 	return st.Underline(tcell.UnderlineStyleCurly, render.CRed)
 }
 
-// fileURL makes a file:// link for a tool location path.
+// fileURL makes a percent-encoded file:// link for a tool location path.
 func fileURL(p string) string {
 	if p == "" || !strings.HasPrefix(p, "/") {
 		return ""
 	}
 	host, _ := os.Hostname()
-	return "file://" + host + p
+	return (&url.URL{Scheme: "file", Host: host, Path: p}).String()
 }

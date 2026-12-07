@@ -82,7 +82,7 @@ func (u *UI) suspend() {
 	}
 	_ = u.sc.Resume()
 	u.sc.Sync()
-	renderSynced()
+	u.gfx.invalidate()
 }
 
 // --- $EDITOR -------------------------------------------------------------
@@ -134,7 +134,7 @@ func (u *UI) editInEditor() {
 	runErr := cmd.Run()
 	_ = u.sc.Resume()
 	u.sc.Sync()
-	renderSynced()
+	u.gfx.invalidate()
 	if runErr != nil {
 		u.notify("editor: " + runErr.Error())
 		return

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,12 +32,28 @@ type attachment struct {
 }
 
 func (a attachment) label() string {
-	w, h := imageSize(base64.StdEncoding.EncodeToString(a.data[:min(len(a.data), 64*1024)]))
+	w, h := imageSizeBytes(a.data)
 	size := fmt.Sprintf("%.0f KB", float64(len(a.data))/1024)
 	if w > 0 {
 		return fmt.Sprintf("%s %dx%d %s", a.name, w, h, size)
 	}
 	return fmt.Sprintf("%s %s", a.name, size)
+}
+
+// parseFileURI converts a file:// URI (percent-encoded or plain) to a local
+// path, returning ("", false) when s does not start with file://.
+func parseFileURI(s string) (string, bool) {
+	if !strings.HasPrefix(s, "file://") {
+		return "", false
+	}
+	if u, err := url.Parse(s); err == nil && u.Scheme == "file" && u.Path != "" {
+		return u.Path, true
+	}
+	p := strings.TrimPrefix(s, "file://")
+	if unesc, err := url.PathUnescape(p); err == nil {
+		p = unesc
+	}
+	return p, true
 }
 
 func imageMime(data []byte) string { return attach.Mime(data) }
@@ -89,7 +106,7 @@ func clipboardImage() (attachment, error) {
 			if bytes.Contains(types, []byte("text/uri-list")) {
 				if list, err := runTool(t.get("text/uri-list")); err == nil {
 					for _, l := range strings.Split(string(list), "\n") {
-						if p, ok := strings.CutPrefix(strings.TrimSpace(l), "file://"); ok {
+						if p, ok := parseFileURI(strings.TrimSpace(l)); ok {
 							return imageFile(p)
 						}
 					}
@@ -145,7 +162,9 @@ func pastedImagePath(text, cwd string) string {
 		return ""
 	}
 	s = strings.Trim(s, `'"`)
-	s = strings.TrimPrefix(s, "file://")
+	if p, ok := parseFileURI(s); ok {
+		s = p
+	}
 	s = strings.ReplaceAll(s, `\ `, " ")
 	if !imageExts[strings.ToLower(filepath.Ext(s))] {
 		return ""

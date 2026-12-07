@@ -35,7 +35,7 @@ func TestModelBeforeFirstPrompt(t *testing.T) {
 	if u.modelOption().CurrentValue != "large" || len(a.calls) != 0 {
 		t.Fatalf("picking before a session: current %q, agent calls %d", u.modelOption().CurrentValue, len(a.calls))
 	}
-	u.newSessionTurn("hi", "hi")
+	u.newSessionTurn("hi", nil)
 	for _, want := range []string{"new", "set s1 model=large", "prompt s1"} {
 		select {
 		case got := <-a.calls:
@@ -68,4 +68,55 @@ func (a *optionsAgent) SetSessionConfigOption(_ context.Context, p acp.SetSessio
 func (a *optionsAgent) Prompt(_ context.Context, p acp.PromptRequest) (acp.PromptResponse, error) {
 	a.calls <- "prompt " + string(p.SessionId)
 	return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+}
+
+// TestSupersededLoadIgnored verifies a slow LoadSession that finishes after
+// the UI switched to a newer session does not overwrite options or mode.
+func TestSupersededLoadIgnored(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	a := &slowLoadAgent{started: make(chan struct{}), release: make(chan struct{})}
+	cp, ap := net.Pipe()
+	t.Cleanup(func() { _ = cp.Close(); _ = ap.Close() })
+	sc := tcell.NewSimulationScreen("")
+	if err := sc.Init(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sc.Fini)
+	u := &UI{funcs: make(chan func(*UI), 8), focused: true, ctx: ctx, sc: sc}
+	u.conn = acp.NewClientSideConnection(&client{ui: u}, cp, cp, nil)
+	go func() { _ = acp.NewAgentSideConnection(a, ap, ap, nil).Serve(ctx) }()
+	go func() { _ = u.conn.Serve(ctx) }()
+
+	done := make(chan bool, 1)
+	go func() { done <- u.loadSession("old") }()
+	// Apply the initial resetSession("old") posted by loadSession.
+	(<-u.funcs)(u)
+	<-a.started
+
+	// Switch to a newer session before "old" finishes loading.
+	u.resetSession("new")
+	u.modeID = "auto"
+	close(a.release)
+	<-done
+	(<-u.funcs)(u)
+
+	if u.session != "new" || u.modeID != "auto" || len(u.options) != 0 {
+		t.Fatalf("superseded load clobbered newer session: session=%q mode=%q opts=%d", u.session, u.modeID, len(u.options))
+	}
+}
+
+type slowLoadAgent struct {
+	acp.Agent
+	started chan struct{}
+	release chan struct{}
+}
+
+func (a *slowLoadAgent) LoadSession(context.Context, acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
+	close(a.started)
+	<-a.release
+	return acp.LoadSessionResponse{
+		Modes:         &acp.SessionModeState{CurrentModeId: "stale"},
+		ConfigOptions: []acp.SessionConfigOption{{Boolean: &acp.SessionConfigOptionBoolean{Id: "stale"}}},
+	}, nil
 }

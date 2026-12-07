@@ -17,7 +17,7 @@ import (
 func (u *UI) draw() {
 	sc := u.sc
 	u.termInit()
-	gfx.beginFrame(sc)
+	u.gfx.beginFrame(sc)
 	sc.Clear()
 	w, h := sc.Size()
 	if w < 20 || h < 8 {
@@ -30,8 +30,8 @@ func (u *UI) draw() {
 	y := h - 1
 	u.drawStatus(y, w)
 	y--
-	if !u.opts.NoMouse && !rs.dragMouse {
-		rs.dragMouse = true
+	if !u.opts.NoMouse && !u.rs.dragMouse {
+		u.rs.dragMouse = true
 		sc.EnableMouse(tcell.MouseDragEvents)
 	}
 
@@ -76,7 +76,7 @@ func (u *UI) draw() {
 		y = top - 1
 	}
 
-	if rs.search.open {
+	if u.rs.search.open {
 		u.drawSearchBar(y, w)
 		y--
 	}
@@ -84,7 +84,7 @@ func (u *UI) draw() {
 	// Side panel (diagram / tool output) and the plan share the right side
 	// when wide enough; otherwise the plan goes above the input.
 	transcriptW := w
-	if rs.panel.open && w >= 60 {
+	if u.rs.panel.open && w >= 60 {
 		pw := min(max(w*2/5, 40), w-30)
 		transcriptW = w - pw - 1
 		u.drawSidePanel(transcriptW+1, 1, pw, y)
@@ -114,7 +114,7 @@ func (u *UI) draw() {
 		u.drawPicker(w, h)
 	}
 	sc.Show()
-	gfx.endFrame()
+	u.gfx.endFrame()
 }
 
 func withBg(l render.Line, bg tcell.Color) render.Line {
@@ -149,7 +149,7 @@ func (u *UI) drawHeader(w int) {
 	if u.themeName != "" && u.themeName != "dark" {
 		right = u.themeName + "  " + right
 	}
-	if br := gitBranch(u.opts.Cwd); br != "" {
+	if br := u.gitBranch(u.opts.Cwd); br != "" {
 		right += "  " + br
 	}
 	x := render.DrawLine(sc, 0, 0, w, l)
@@ -159,33 +159,58 @@ func (u *UI) drawHeader(w int) {
 	}
 }
 
-var branchCache struct {
+type branchCacheState struct {
 	dir, branch string
 	at          time.Time
 }
 
-// gitBranch reads HEAD directly so drawing never spawns a process.
-func gitBranch(dir string) string {
-	if branchCache.dir == dir && time.Since(branchCache.at) < 5*time.Second {
-		return branchCache.branch
+// gitBranch reads HEAD directly (supporting both .git directories and
+// worktree/submodule .git files) so drawing never spawns a process.
+func (u *UI) gitBranch(dir string) string {
+	if u.branch.dir == dir && time.Since(u.branch.at) < 5*time.Second {
+		return u.branch.branch
 	}
-	branchCache.dir, branchCache.at, branchCache.branch = dir, time.Now(), ""
+	u.branch.dir, u.branch.at, u.branch.branch = dir, time.Now(), readGitBranch(dir)
+	return u.branch.branch
+}
+
+func readGitBranch(dir string) string {
 	for d := dir; ; d = filepath.Dir(d) {
-		head, err := readFile(filepath.Join(d, ".git", "HEAD"))
-		if err == nil {
+		dotGit := filepath.Join(d, ".git")
+		if st, err := os.Stat(dotGit); err == nil {
+			gitDir := dotGit
+			if !st.IsDir() {
+				b, err := readFile(dotGit)
+				if err != nil {
+					return ""
+				}
+				gd, ok := strings.CutPrefix(strings.TrimSpace(b), "gitdir:")
+				if !ok {
+					return ""
+				}
+				gd = strings.TrimSpace(gd)
+				if !filepath.IsAbs(gd) {
+					gd = filepath.Join(d, gd)
+				}
+				gitDir = gd
+			}
+			head, err := readFile(filepath.Join(gitDir, "HEAD"))
+			if err != nil {
+				return ""
+			}
 			s := strings.TrimSpace(head)
 			if ref, ok := strings.CutPrefix(s, "ref: refs/heads/"); ok {
-				branchCache.branch = "⎇ " + ref
-			} else if len(s) >= 7 {
-				branchCache.branch = "⎇ " + s[:7]
+				return "⎇ " + ref
 			}
-			break
+			if len(s) >= 7 {
+				return "⎇ " + s[:7]
+			}
+			return ""
 		}
 		if filepath.Dir(d) == d {
-			break
+			return ""
 		}
 	}
-	return branchCache.branch
 }
 
 func (u *UI) drawTranscript(top, bottom, w int) {
@@ -195,9 +220,9 @@ func (u *UI) drawTranscript(top, bottom, w int) {
 	}
 	cw := w - 2 // one column margin each side
 	var all []render.Line
-	rs.codes = rs.codes[:0]
+	u.rs.codes = u.rs.codes[:0]
 	for i, b := range u.blocks {
-		ls := b.lines(cw, u.expandAll, u.showThinking, u.toolOutput)
+		ls := b.lines(cw, u.expandAll, u.showThinking, u.toolOutput, &u.imgs)
 		if len(ls) == 0 {
 			continue
 		}
@@ -206,7 +231,7 @@ func (u *UI) drawTranscript(top, bottom, w int) {
 		}
 		for _, c := range b.codes {
 			if b.kind == kindAgent {
-				rs.codes = append(rs.codes, codeEntry{line: len(all) + c.Line, ref: c})
+				u.rs.codes = append(u.rs.codes, codeEntry{line: len(all) + c.Line, ref: c})
 			}
 		}
 		all = append(all, ls...)
@@ -226,8 +251,8 @@ func (u *UI) drawTranscript(top, bottom, w int) {
 	if len(all) < height {
 		y = bottom - len(all) + 1 // stick to the bottom like a chat
 	}
-	rs.view = viewGeom{top: y, bottom: bottom, x: 1, w: w - 1, start: start, end: end, height: height, total: len(all)}
-	rs.lines = all
+	u.rs.view = viewGeom{top: y, bottom: bottom, x: 1, w: w - 1, start: start, end: end, height: height, total: len(all)}
+	u.rs.lines = all
 	for _, l := range all[start:end] {
 		render.DrawLine(u.sc, 1, y, w-1, l)
 		y++
@@ -348,7 +373,11 @@ func (u *UI) drawInput(top, w int, rows []string) {
 		render.DrawStr(sc, 2, y, w-1, r, render.StBase)
 	}
 	if len(u.ed.Buf) == 0 {
-		hint := "message towa…"
+		target := u.opts.Profile.Name
+		if target == "" {
+			target = "agent"
+		}
+		hint := "message " + target + "…"
 		if u.busy {
 			hint = "type to queue a follow-up…"
 		}
@@ -481,7 +510,7 @@ func (u *UI) permLines(w int) []render.Line {
 	out := []render.Line{{{Text: "⚠ allow ", St: render.StYellow.Bold(true)}, {Text: render.Truncate(render.Clean(title), w-10), St: render.StBase.Bold(true)}, {Text: "?", St: render.StYellow.Bold(true)}}}
 	// Show what the tool will do: its diff or input.
 	b := &block{kind: kindTool, content: tc.Content}
-	body := b.bodyLines(w - 4)
+	body := b.bodyLines(w-4, &u.imgs)
 	if len(body) == 0 && tc.RawInput != nil {
 		for _, r := range strings.Split(render.Clean(formatRaw(tc.RawInput)), "\n") {
 			body = append(body, render.Wrap([]render.Span{{Text: r, St: render.StDim}}, w-4, nil, nil)...)

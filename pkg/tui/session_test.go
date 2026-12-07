@@ -1,9 +1,12 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/gdamore/tcell/v2"
 	acp "github.com/gfx-labs/go-acp"
 )
 
@@ -107,5 +110,68 @@ func TestEditStats(t *testing.T) {
 	}
 	if r := s.report("/r"); !strings.Contains(r, "x.go") || strings.Contains(r, "/r/") {
 		t.Fatal(r)
+	}
+}
+
+func TestFuzzyUTF8(t *testing.T) {
+	if _, ok := fuzzy("café résumé", "féé"); !ok {
+		t.Fatal("fuzzy failed on multibyte UTF-8")
+	}
+	if _, ok := fuzzy("日本語テスト", "日スト"); !ok {
+		t.Fatal("fuzzy failed on CJK")
+	}
+}
+
+func TestReadGitBranchWorktree(t *testing.T) {
+	dir := t.TempDir()
+	gitDir := filepath.Join(dir, "bare", "worktrees", "wt")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/feat/worktree\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(dir, "wt", "sub")
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "wt", ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := readGitBranch(wt); got != "⎇ feat/worktree" {
+		t.Fatalf("readGitBranch(worktree) = %q, want %q", got, "⎇ feat/worktree")
+	}
+}
+
+func TestPermKeyEmptyOptionsAndResetSession(t *testing.T) {
+	ans := make(chan acp.RequestPermissionOutcome, 1)
+	u := &UI{
+		perms: []*permission{{req: acp.RequestPermissionRequest{}, answer: ans}},
+	}
+	// Must not panic with zero options.
+	u.permKey(tcell.NewEventKey(tcell.KeyDown, 0, 0))
+	u.permKey(tcell.NewEventKey(tcell.KeyEnter, 0, 0))
+	if !u.permKey(tcell.NewEventKey(tcell.KeyEscape, 0, 0)) || len(u.perms) != 0 {
+		t.Fatal("escape should cancel empty-option permission")
+	}
+	if out := <-ans; out.Cancelled == nil {
+		t.Fatalf("expected cancelled outcome, got %+v", out)
+	}
+
+	// resetSession must clear render state and image store.
+	u.rs.sel.active = true
+	u.rs.search.open = true
+	u.rs.panel.pinned = "graph TD\nA-->B"
+	u.imgs.add("x", "image/png", tinyPNG)
+	u.resetSession("s2")
+	if u.rs.sel.active || u.rs.search.open || u.rs.panel.pinned != "" || len(u.imgs.list) != 0 {
+		t.Fatalf("resetSession leaked state: sel=%+v search=%+v pinned=%q imgs=%d", u.rs.sel, u.rs.search, u.rs.panel.pinned, len(u.imgs.list))
+	}
+}
+
+func TestFileURLPercentEncodes(t *testing.T) {
+	u := fileURL("/tmp/my file#1.go")
+	if !strings.HasSuffix(u, "/tmp/my%20file%231.go") {
+		t.Fatalf("fileURL = %q", u)
 	}
 }

@@ -51,10 +51,10 @@ type Process struct {
 // Spawn opens the log file and starts the agent. The process is killed
 // when ctx is cancelled. Close the process with Stop.
 func Spawn(ctx context.Context, o Options) (*Process, error) {
-	if err := os.MkdirAll(filepath.Dir(o.Log), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(o.Log), 0o700); err != nil {
 		return nil, err
 	}
-	logFile, err := os.OpenFile(o.Log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	logFile, err := os.OpenFile(o.Log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -97,9 +97,19 @@ func (p *Process) Stop(grace time.Duration) {
 	select {
 	case <-p.Exited:
 	case <-time.After(grace):
-		_ = p.Cmd.Process.Kill()
+		if p.Cmd.Process != nil {
+			// Kill the whole process group started with Setpgid: true so child
+			// processes do not outlive the agent.
+			if err := syscall.Kill(-p.Cmd.Process.Pid, syscall.SIGKILL); err != nil {
+				_ = p.Cmd.Process.Kill()
+			}
+		}
+		select {
+		case <-p.Exited:
+		case <-time.After(time.Second):
+		}
 	}
-	p.Log.Close()
+	_ = p.Log.Close()
 }
 
 // Start connects to the towa daemon on o.Socket when it is set, and
@@ -134,10 +144,10 @@ func Connect(ctx context.Context, o Options) (*Process, error) {
 	if err := os.MkdirAll(filepath.Dir(o.Socket), 0o700); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(o.Log), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(o.Log), 0o700); err != nil {
 		return nil, err
 	}
-	logFile, err := os.OpenFile(o.Log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	logFile, err := os.OpenFile(o.Log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, err
 	}

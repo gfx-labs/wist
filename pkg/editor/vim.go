@@ -237,6 +237,8 @@ func (c vimCmd) isChange() bool {
 	return c.op == 'd' || c.op == 'c' || strings.Contains("xXDCsSpPr~JoOiaIA", c.key) && len(c.key) == 1
 }
 
+const maxVimCount = 10000
+
 // parseVim parses the keys of a normal or visual mode command.
 func parseVim(keys []rune, visual bool) (vimCmd, int) {
 	var c vimCmd
@@ -244,7 +246,7 @@ func parseVim(keys []rune, visual bool) (vimCmd, int) {
 	count := func() int {
 		n := 0
 		for i < len(keys) && (keys[i] >= '1' && keys[i] <= '9' || n > 0 && keys[i] == '0') {
-			n = n*10 + int(keys[i]-'0')
+			n = min(n*10+int(keys[i]-'0'), maxVimCount)
 			i++
 		}
 		return n
@@ -263,7 +265,7 @@ func parseVim(keys []rune, visual bool) (vimCmd, int) {
 		}
 	}
 	if n1 > 0 || n2 > 0 {
-		c.count = max(n1, 1) * max(n2, 1)
+		c.count = min(max(n1, 1)*max(n2, 1), maxVimCount)
 	}
 	k := keys[i]
 	i++
@@ -720,7 +722,7 @@ func (e *Editor) motion(c vimCmd, n int) (int, int, bool) {
 		return p, inclusive, p != cur
 	case "f", "F", "t", "T":
 		e.vim.find = [2]rune{rune(c.key[0]), c.arg}
-		return e.findChar(e.vim.find[0], c.arg, n)
+		return e.findChar(e.vim.find[0], c.arg, n, false)
 	case ";", ",":
 		k, ch := e.vim.find[0], e.vim.find[1]
 		if k == 0 {
@@ -729,17 +731,17 @@ func (e *Editor) motion(c vimCmd, n int) (int, int, bool) {
 		if c.key == "," {
 			k = map[rune]rune{'f': 'F', 'F': 'f', 't': 'T', 'T': 't'}[k]
 		}
-		return e.findChar(k, ch, n)
+		return e.findChar(k, ch, n, true)
 	}
 	return cur, exclusive, false
 }
 
-func (e *Editor) findChar(kind, ch rune, n int) (int, int, bool) {
+func (e *Editor) findChar(kind, ch rune, n int, repeat bool) (int, int, bool) {
 	cur := e.Cur
 	ls, le := e.lineStart(cur), e.lineEnd(cur)
 	i := cur
 	if kind == 'f' || kind == 't' {
-		if kind == 't' && i+1 < le && e.Buf[i+1] == ch {
+		if repeat && kind == 't' && i+1 < le && e.Buf[i+1] == ch {
 			i++ // so ";" after t moves past the target
 		}
 		for range n {
@@ -756,7 +758,7 @@ func (e *Editor) findChar(kind, ch rune, n int) (int, int, bool) {
 		}
 		return i, inclusive, true
 	}
-	if kind == 'T' && i-1 > ls && e.Buf[i-1] == ch {
+	if repeat && kind == 'T' && i-1 > ls && e.Buf[i-1] == ch {
 		i--
 	}
 	for range n {

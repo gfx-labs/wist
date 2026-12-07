@@ -27,9 +27,13 @@ type Options struct {
 	Images []string // image files to attach
 	Resume string   // session id, title or part of a title, or "last"
 	NoSave bool     // delete the session afterwards
-	Model  string   // model option value or name
-	Mode   string   // mode option value ("ask", "auto")
-	System string   // system prompt override
+	Model  string   // model option value or name (explicit flag)
+	Mode   string   // mode option value ("ask", "auto") (explicit flag)
+	// DefaultModel and DefaultMode come from the profile's options and are
+	// skipped with a warning if the agent does not offer or rejects them.
+	DefaultModel string
+	DefaultMode  string
+	System       string // system prompt override
 	// Timeout is the overall wall clock limit; 0 means none.
 	Timeout           time.Duration
 	JSON              bool // print one JSON object at the end
@@ -144,6 +148,7 @@ type runner struct {
 	midLine  bool // stdout text does not end in a newline
 	inTurn   bool
 	lastPlan string
+	connDead bool
 }
 
 func (r *runner) run(ctx context.Context) (res Result, err error) {
@@ -187,6 +192,7 @@ func (r *runner) run(ctx context.Context) (res Result, err error) {
 		case <-ctx.Done():
 			return context.Cause(ctx)
 		case err := <-served:
+			r.connDead = true
 			return r.died(err)
 		}
 	}
@@ -233,15 +239,18 @@ func (r *runner) run(ctx context.Context) (res Result, err error) {
 			if caps.SessionCapabilities.List == nil {
 				return res, errors.New("--resume last: this agent cannot list sessions. Use a session id instead")
 			}
-			var list acp.ListSessionsResponse
 			cwd := r.o.Cwd
-			if err := call(func(c context.Context) (err error) {
-				list, err = r.conn.ListSessions(c, acp.ListSessionsRequest{Cwd: &cwd})
-				return err
-			}); err != nil {
+			all, err := sessions.ListAll(ctx, func(_ context.Context, req acp.ListSessionsRequest) (resp acp.ListSessionsResponse, err error) {
+				err = call(func(c context.Context) (err error) {
+					resp, err = r.conn.ListSessions(c, req)
+					return err
+				})
+				return resp, err
+			}, acp.ListSessionsRequest{Cwd: &cwd})
+			if err != nil {
 				return res, fmt.Errorf("list sessions: %w", agent.AuthError(err, r.init))
 			}
-			id = LatestSession(list.Sessions)
+			id = LatestSession(all)
 			if id == "" {
 				return res, fmt.Errorf("--resume last: no sessions for %s", cwd)
 			}
@@ -296,16 +305,32 @@ func (r *runner) run(ctx context.Context) (res Result, err error) {
 		defer r.deleteSession(&res)
 	}
 
-	for _, set := range []struct{ flag, value string }{{"model", r.o.Model}, {"mode", r.o.Mode}} {
-		if set.value == "" {
+	for _, set := range []struct {
+		flag, value string
+		optional    bool
+	}{
+		{"model", r.o.Model, false},
+		{"model", r.o.DefaultModel, true},
+		{"mode", r.o.Mode, false},
+		{"mode", r.o.DefaultMode, true},
+	} {
+		if set.value == "" || (set.optional && ((set.flag == "model" && r.o.Model != "") || (set.flag == "mode" && r.o.Mode != ""))) {
 			continue
 		}
 		opt := findOption(r.opts, set.flag)
 		if opt == nil {
+			if set.optional {
+				r.out.line(yellow, fmt.Sprintf("profile option %s=%q: this agent has no %s option; skipping", set.flag, set.value, set.flag))
+				continue
+			}
 			return res, fmt.Errorf("--%s: this agent has no %s option", set.flag, set.flag)
 		}
 		v, err := matchChoice(opt, set.value)
 		if err != nil {
+			if set.optional {
+				r.out.line(yellow, fmt.Sprintf("profile option %s=%q: %v; skipping", set.flag, set.value, err))
+				continue
+			}
 			return res, &UsageError{"--" + set.flag + ": " + err.Error()}
 		}
 		if err := call(func(c context.Context) error {
@@ -315,10 +340,31 @@ func (r *runner) run(ctx context.Context) (res Result, err error) {
 			}
 			return err
 		}); err != nil {
+			if ctx.Err() != nil {
+				return res, context.Cause(ctx)
+			}
+			if r.connDead {
+				return res, err
+			}
+			var rpcErr *acp.RequestError
+			if set.optional && errors.As(err, &rpcErr) {
+				r.out.line(yellow, fmt.Sprintf("profile option %s=%q: %v; skipping", set.flag, set.value, err))
+				continue
+			}
 			return res, fmt.Errorf("set %s: %w", set.flag, err)
 		}
 	}
 	res.Model = r.model()
+
+	if ctx.Err() != nil {
+		return res, context.Cause(ctx)
+	}
+	select {
+	case err := <-served:
+		r.connDead = true
+		return res, r.died(err)
+	default:
+	}
 
 	prompt := []acp.ContentBlock{{Text: &acp.ContentBlockText{Text: r.o.Prompt}}}
 	for _, im := range images {
@@ -343,6 +389,7 @@ func (r *runner) run(ctx context.Context) (res Result, err error) {
 	select {
 	case a = <-done:
 	case err := <-served:
+		r.connDead = true
 		r.finish(&res)
 		return res, r.died(err)
 	case <-ctx.Done():
@@ -424,6 +471,9 @@ func (r *runner) segmentText() string {
 }
 
 func (r *runner) deleteSession(res *Result) {
+	if r.connDead {
+		return
+	}
 	if r.init.AgentCapabilities.SessionCapabilities.Delete == nil {
 		r.out.line(yellow, "--no-save: this agent cannot delete sessions; session "+string(r.sid)+" was kept")
 		return
@@ -462,16 +512,9 @@ func LatestSession(s []acp.SessionInfo) string {
 	}
 	s = slices.Clone(s)
 	slices.SortStableFunc(s, func(a, b acp.SessionInfo) int {
-		return strings.Compare(deref(b.UpdatedAt), deref(a.UpdatedAt))
+		return sessions.CompareUpdatedAt(a.UpdatedAt, b.UpdatedAt)
 	})
 	return string(s[0].SessionId)
-}
-
-func deref(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return *p
 }
 
 // findOption returns the select option for kind ("model" or "mode") by

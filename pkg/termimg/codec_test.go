@@ -49,6 +49,10 @@ func TestPlaceholderDiacritics(t *testing.T) {
 	if c[0] != 0x10EEEE || c[1] != kittyDiacritics[2] || c[2] != kittyDiacritics[1] {
 		t.Errorf("cell %x", c)
 	}
+	neg := PlaceholderCell(-1, -5)
+	if neg[0] != 0x10EEEE || neg[1] != kittyDiacritics[0] || neg[2] != kittyDiacritics[0] {
+		t.Errorf("negative cell %x", neg)
+	}
 	if r, g, b := IDColor(0x12345); r != 0x01 || g != 0x23 || b != 0x45 {
 		t.Errorf("id color %x %x %x", r, g, b)
 	}
@@ -89,5 +93,11 @@ func TestHalfBlocks(t *testing.T) {
 	}
 	if w, h := FitSize(800, 600, 40, 40); w != 40 || h != 30 {
 		t.Errorf("fit %d %d", w, h)
+	}
+	// Sub-image with non-zero Bounds().Min when no downscale occurs.
+	sub := img.SubImage(image.Rect(2, 2, 4, 4)).(*image.RGBA)
+	subCells := HalfBlocks(sub, 4, 4)
+	if len(subCells) != 1 || len(subCells[0]) != 2 || subCells[0][0].Top.A != 255 || subCells[0][0].Top.R != 0 {
+		t.Errorf("sub-image half blocks = %+v", subCells)
 	}
 }

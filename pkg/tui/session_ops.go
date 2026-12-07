@@ -324,9 +324,21 @@ func spawnCommand(hook, cmd, tmux, pane string) (string, error) {
 	return "tmux split-window -h" + target + " " + shellQuote(cmd), nil
 }
 
+// selfExecutable resolves the wist binary on PATH before falling back to
+// os.Executable, because after a fresh install replaces the binary on Linux,
+// os.Executable still points at the old deleted inode.
+func selfExecutable() (string, error) {
+	if len(os.Args) > 0 && os.Args[0] != "" {
+		if p, err := exec.LookPath(os.Args[0]); err == nil {
+			return p, nil
+		}
+	}
+	return os.Executable()
+}
+
 // spawnPane starts another wist with args in a new pane.
 func (u *UI) spawnPane(args []string) error {
-	self, err := os.Executable()
+	self, err := selfExecutable()
 	if err != nil {
 		self = "wist"
 	}
@@ -367,13 +379,9 @@ func (u *UI) reexec() error {
 	if u.opts.Theme != "" {
 		extra = append(extra, "--theme", u.opts.Theme)
 	}
-	// Look the binary up by name again: after an install replaced it,
-	// os.Executable still names the old, deleted file.
-	self, err := exec.LookPath(os.Args[0])
+	self, err := selfExecutable()
 	if err != nil {
-		if self, err = os.Executable(); err != nil {
-			return err
-		}
+		return err
 	}
 	if err := syscall.Exec(self, append([]string{os.Args[0]}, u.childArgs(extra...)...), os.Environ()); err != nil {
 		return fmt.Errorf("reload %s: %w", self, err)

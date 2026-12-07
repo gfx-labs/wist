@@ -48,6 +48,10 @@ func runFakeAgent() {
 	}
 	a.conn = acp.NewAgentSideConnection(a, os.Stdout, os.Stdin, nil)
 	_ = a.conn.Serve(context.Background())
+	if marker := os.Getenv("WIST_TEST_EXIT_MARKER"); marker != "" {
+		time.Sleep(150 * time.Millisecond)
+		_ = os.WriteFile(marker, []byte("done"), 0o600)
+	}
 }
 
 func (a *fakeAgent) Initialize(context.Context, acp.InitializeRequest) (acp.InitializeResponse, error) {
@@ -109,6 +113,14 @@ func (a *fakeAgent) NewSession(context.Context, acp.NewSessionRequest) (acp.NewS
 }
 
 func (a *fakeAgent) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
+	if os.Getenv("WIST_TEST_FAIL_LOAD") != "" {
+		// Emit a partial update before failing to verify store preservation.
+		_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: p.SessionId,
+			Update:    acp.SessionUpdate{AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{Content: acp.ContentBlock{Text: &acp.ContentBlockText{Text: "partial"}}}},
+		})
+		return acp.LoadSessionResponse{}, fmt.Errorf("agent load failed")
+	}
 	a.mu.Lock()
 	log := a.logs[p.SessionId]
 	a.mu.Unlock()
@@ -844,5 +856,294 @@ func TestOptionsOverlaysCurrentProfile(t *testing.T) {
 	}
 	if got, ok := boolOptionValue(opts, "thinking"); !ok || got {
 		t.Fatalf("_wist/options invalid thinking = (%v, %v), want stored (false, true)", got, ok)
+	}
+}
+
+// TestDeleteSessionRemovesStoredData verifies DeleteSession cleans up the
+// daemon's SQLite sessions, events and FTS search index.
+func TestDeleteSessionRemovesStoredData(t *testing.T) {
+	dir := t.TempDir()
+	socket, stop := startDaemon(t, dir)
+	defer stop()
+	ctx := t.Context()
+
+	v := connectViewer(t, socket, true)
+	ns, err := v.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("secretneedle")}); err != nil {
+		t.Fatal(err)
+	}
+	<-v.asked
+	if _, err := v.conn.DeleteSession(ctx, acp.DeleteSessionRequest{SessionId: ns.SessionId}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := Request(ctx, socket, MethodSessions, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed struct {
+		Sessions []StoredSession `json:"sessions"`
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Sessions) != 0 {
+		t.Fatalf("deleted session still listed: %+v", listed.Sessions)
+	}
+	raw, err = Request(ctx, socket, MethodSearch, SearchRequest{Query: "secretneedle", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found struct {
+		Hits []Hit `json:"hits"`
+	}
+	if err := json.Unmarshal(raw, &found); err != nil {
+		t.Fatal(err)
+	}
+	if len(found.Hits) != 0 {
+		t.Fatalf("deleted session still searchable: %+v", found.Hits)
+	}
+}
+
+// TestFailedLoadPreservesStore verifies a failed LoadSession from the agent
+// does not wipe the daemon's stored transcript or search index.
+func TestFailedLoadPreservesStore(t *testing.T) {
+	dir := t.TempDir()
+	socket, stop := startDaemon(t, dir)
+	ctx := t.Context()
+
+	v := connectViewer(t, socket, true)
+	ns, err := v.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("keepme")}); err != nil {
+		t.Fatal(err)
+	}
+	<-v.asked
+	stop()
+
+	// Restart daemon on the same DB with an agent whose LoadSession fails.
+	t.Setenv("WIST_TEST_FAIL_LOAD", "1")
+	socket, stop = startDaemon(t, dir)
+	defer stop()
+	v2 := connectViewer(t, socket, true)
+	if _, err := v2.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: ns.SessionId, Cwd: dir, McpServers: []acp.McpServer{}}); err == nil {
+		t.Fatal("expected LoadSession to fail")
+	}
+	raw, err := Request(ctx, socket, MethodSearch, SearchRequest{Query: "keepme", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found struct {
+		Hits []Hit `json:"hits"`
+	}
+	if err := json.Unmarshal(raw, &found); err != nil {
+		t.Fatal(err)
+	}
+	if len(found.Hits) == 0 {
+		t.Fatal("stored search index was wiped by failed LoadSession")
+	}
+}
+
+// TestPermissionsAndSpecialDBPath checks socket/DB 0600 modes and URI-escaping
+// of special characters in database paths.
+func TestPermissionsAndSpecialDBPath(t *testing.T) {
+	dir := t.TempDir()
+	socket, stop := startDaemon(t, dir)
+	defer stop()
+
+	if st, err := os.Stat(socket); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("socket mode = %o, err = %v; want 0600", st.Mode().Perm(), err)
+	}
+	if st, err := os.Stat(filepath.Join(dir, "d.db")); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("db mode = %o, err = %v; want 0600", st.Mode().Perm(), err)
+	}
+	special := filepath.Join(dir, "a?b#c%20.db")
+	st, err := OpenStore(special)
+	if err != nil {
+		t.Fatalf("OpenStore(%q): %v", special, err)
+	}
+	_ = st.Close()
+	if info, err := os.Stat(special); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("special db not created with 0600: %v", err)
+	}
+}
+
+// TestConcurrentProfileStart exercises concurrent Initialize across profiles
+// under -race without serializing the whole daemon under d.mu.
+func TestConcurrentProfileStart(t *testing.T) {
+	dir := t.TempDir()
+	socket, stop := startDaemon(t, dir)
+	defer stop()
+
+	var wg sync.WaitGroup
+	for _, prof := range []string{"one", "two", "auto", "one", "two"} {
+		wg.Go(func() {
+			v := connectProfile(t, socket, prof, true)
+			if v.agent != prof {
+				t.Errorf("profile %q got agent %q", prof, v.agent)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// TestLongTranscriptReplayDoesNotDisconnect verifies resuming a session with
+// more than maxViewerQueue (4096) events streams with backpressure instead of
+// tripping the live slow-consumer drop cap.
+func TestLongTranscriptReplayDoesNotDisconnect(t *testing.T) {
+	dir := t.TempDir()
+	const totalEvents = maxViewerQueue + 500
+	updates := make([]acp.SessionUpdate, totalEvents)
+	for i := range updates {
+		updates[i] = acp.SessionUpdate{
+			AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{
+				Content: acp.ContentBlock{Text: &acp.ContentBlockText{Text: fmt.Sprintf("chunk-%d", i)}},
+			},
+		}
+	}
+
+	socket, stop := startDaemon(t, dir)
+	defer stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	v1 := connectViewer(t, socket, true)
+	ns, err := v1.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Populate the live session's events in SQLite directly so LoadSession
+	// replays > maxViewerQueue stored events without going through fakeAgent.
+	st, err := OpenStore(filepath.Join(dir, "d.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Replace(ctx, ns.SessionId, updates, nil); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	v2 := connectViewer(t, socket, true)
+	if _, err := v2.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: ns.SessionId, Cwd: dir, McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatalf("LoadSession(%d events): %v", totalEvents, err)
+	}
+	got := v2.seen()
+	if len(got) != totalEvents {
+		t.Fatalf("replayed %d events, want %d", len(got), totalEvents)
+	}
+	if got[0] != "agent: chunk-0" || got[len(got)-1] != fmt.Sprintf("agent: chunk-%d", totalEvents-1) {
+		t.Fatalf("unexpected replay bounds: first=%q last=%q", got[0], got[len(got)-1])
+	}
+}
+
+// TestPublishUpstreamRejectsDisconnected verifies an upstream that closed
+// between Initialize and publication is never cached in d.ups.
+func TestPublishUpstreamRejectsDisconnected(t *testing.T) {
+	c1, c2 := net.Pipe()
+	_ = c1.Close()
+	_ = c2.Close()
+	conn := acp.NewClientSideConnection(nopClient{}, c1, c1, nil)
+	_ = conn.Serve(t.Context())
+
+	d := &Daemon{
+		ctx:    t.Context(),
+		ups:    map[string]*upstream{},
+		profMu: map[string]*sync.Mutex{},
+	}
+	up := &upstream{
+		profile: agent.Profile{Name: "one"},
+		proc:    &agent.Process{Stdin: c1, Stdout: c1},
+		conn:    conn,
+		cancel:  func() {},
+		dead:    true,
+	}
+	if err := d.publishUpstream("one", up); err == nil {
+		t.Fatal("expected publishUpstream to reject disconnected upstream")
+	}
+	if d.ups["one"] != nil {
+		t.Fatal("disconnected upstream was cached in d.ups")
+	}
+}
+
+// TestDeleteSessionSerializesWithTurn verifies DeleteSession waits for an
+// active turn to finish and rejects any subsequent Prompt/LoadSession on the
+// deleted session while leaving SQLite clean.
+func TestDeleteSessionSerializesWithTurn(t *testing.T) {
+	dir := t.TempDir()
+	socket, stop := startDaemon(t, dir)
+	defer stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	// Viewer never auto-answers permissions so the turn blocks until cancelled.
+	v := connectViewer(t, socket, false)
+	ns, err := v.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turnDone := make(chan error, 1)
+	go func() {
+		_, err := v.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("wait for cancel")})
+		turnDone <- err
+	}()
+	v.waitFor(t, "tool: run wait for cancel")
+
+	delDone := make(chan error, 1)
+	go func() {
+		_, err := v.conn.DeleteSession(ctx, acp.DeleteSessionRequest{SessionId: ns.SessionId})
+		delDone <- err
+	}()
+	// DeleteSession must wait until the active turn ends.
+	select {
+	case err := <-delDone:
+		t.Fatalf("DeleteSession returned before active turn finished: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if err := v.conn.Cancel(ctx, acp.CancelNotification{SessionId: ns.SessionId}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-turnDone; err != nil {
+		t.Fatalf("cancelled turn err: %v", err)
+	}
+	if err := <-delDone; err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+	if _, err := v.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("after delete")}); err == nil {
+		t.Fatal("expected Prompt after DeleteSession to fail")
+	}
+	raw, err := Request(ctx, socket, MethodSessions, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed struct {
+		Sessions []StoredSession `json:"sessions"`
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Sessions) != 0 {
+		t.Fatalf("session remained after concurrent delete: %+v", listed.Sessions)
+	}
+}
+
+// TestShutdownWaitsForUpstreamTeardown verifies Run does not return until
+// upstream agent processes finish stopping.
+func TestShutdownWaitsForUpstreamTeardown(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "agent-exited")
+	t.Setenv("WIST_TEST_EXIT_MARKER", marker)
+
+	socket, stop := startDaemon(t, dir)
+	v := connectViewer(t, socket, true)
+	if _, err := v.conn.NewSession(t.Context(), acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("Run returned before upstream agent finished exiting: %v", err)
 	}
 }

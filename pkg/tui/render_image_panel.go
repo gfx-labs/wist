@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"fmt"
 	"image"
 	"io"
@@ -45,8 +46,6 @@ type gfxState struct {
 	cacheSix string
 	cacheErr error
 }
-
-var gfx gfxState
 
 func (g *gfxState) init(sc tcell.Screen) {
 	g.sc = sc
@@ -179,6 +178,23 @@ func (g *gfxState) invalidate() {
 	clear(g.placed)
 }
 
+// cleanup frees all uploaded kitty images in the terminal and unlocks any
+// active overlay region (called on exit or session reset).
+func (g *gfxState) cleanup() {
+	if g.proto == termimg.Kitty && len(g.uploaded) > 0 {
+		for id := range g.uploaded {
+			g.write(termimg.KittyDelete(id, true))
+		}
+		clear(g.uploaded)
+		clear(g.placed)
+	}
+	if g.shown != "" && g.sc != nil {
+		g.sc.LockRegion(g.locked.x, g.locked.y, g.locked.w, g.locked.h, false)
+	}
+	g.shown, g.locked, g.want, g.wantFn = "", rect{}, "", nil
+	g.cacheKey, g.cacheImg, g.cacheSix, g.cacheErr = "", nil, "", nil
+}
+
 // decoded returns im scaled to fit maxW x maxH pixels, cached.
 func (g *gfxState) decoded(im *storedImage, maxW, maxH int) (*image.RGBA, error) {
 	key := fmt.Sprintf("%d:%dx%d", im.num, maxW, maxH)
@@ -216,7 +232,7 @@ func (g *gfxState) drawImage(im *storedImage, r rect, covered bool) error {
 	cw, ch := g.cellSize()
 	iw, ih := im.w, im.h
 	if iw <= 0 || ih <= 0 {
-		cfg, _, err := image.DecodeConfig(strings.NewReader(string(im.data)))
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(im.data))
 		if err != nil {
 			return err
 		}
@@ -295,7 +311,7 @@ func rgbaColor(c interface{ RGBA() (r, g, b, a uint32) }) tcell.Color {
 // drawImagePanel fills the panel area with the current image and its
 // caption.
 func (u *UI) drawImagePanel(x, top, w, bottom int) {
-	im := imgs.current()
+	im := u.imgs.current()
 	if im == nil {
 		render.DrawStr(u.sc, x, top, x+w, "no images yet: paste one with ctrl+v", render.StFaint.Italic(true))
 		return
@@ -308,14 +324,14 @@ func (u *UI) drawImagePanel(x, top, w, bottom int) {
 	if im.w > 0 {
 		cap += fmt.Sprintf(" · %dx%d", im.w, im.h)
 	}
-	cap += fmt.Sprintf(" · %s · %d/%d", sizeLabel(len(im.data)), imgs.cur+1, len(imgs.list))
+	cap += fmt.Sprintf(" · %s · %d/%d", sizeLabel(len(im.data)), u.imgs.cur+1, len(u.imgs.list))
 	render.DrawStr(u.sc, x, top, x+w, render.Truncate(cap, w), render.StDim)
-	if len(imgs.list) > 1 && top+1 <= bottom {
+	if len(u.imgs.list) > 1 && top+1 <= bottom {
 		render.DrawStr(u.sc, x, top+1, x+w, "[ ] or alt+[ ] cycle", render.StFaint)
 	}
 	r := rect{x, top + 2, w, bottom - top - 1}
 	covered := u.picker != nil || u.comp != nil
-	if err := gfx.drawImage(im, r, covered); err != nil {
+	if err := u.gfx.drawImage(im, r, covered); err != nil {
 		render.DrawStr(u.sc, x, r.y, x+w, render.Truncate("cannot show image: "+err.Error(), w), render.StRed)
 	}
 }

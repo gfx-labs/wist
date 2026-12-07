@@ -47,6 +47,14 @@ keys:
 	if c, _ := parse([]byte("theme: terminal\nbogus: 1\n")); c.Theme != "terminal" || len(c.Warnings) != 1 {
 		t.Fatalf("%+v", c)
 	}
+	// A malformed entry in keys or an unknown mapping warns and keeps parsing.
+	c2, err := parse([]byte("keys:\n  bad: {nested: 1}\n  model_picker: ctrl+g\nunknown_map:\n  a: 1\ntheme: gruvbox\n"))
+	if err != nil {
+		t.Fatalf("malformed entry should warn, not abort: %v", err)
+	}
+	if c2.Theme != "gruvbox" || len(c2.Keys["model_picker"]) != 1 || len(c2.Warnings) != 2 {
+		t.Fatalf("partial parse failed: theme=%q keys=%v warnings=%v", c2.Theme, c2.Keys, c2.Warnings)
+	}
 	if _, err := parse([]byte("x: \"open")); err == nil {
 		t.Fatal("unterminated string should fail")
 	}

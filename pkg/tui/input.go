@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
 	acp "github.com/gfx-labs/go-acp"
@@ -76,11 +78,11 @@ func fuzzy(s, q string) (int, bool) {
 	for _, qc := range q {
 		found := false
 		for si < len(s) {
-			c := rune(s[si])
-			si++
+			c, size := utf8.DecodeRuneInString(s[si:])
+			si += size
 			if c == qc {
 				if last >= 0 {
-					score += si - last - 1
+					score += si - size - last
 				}
 				last = si
 				found = true
@@ -153,7 +155,7 @@ var localCommands = []localCmd{
 	{"config", "show and change session options"},
 	{"auth", "show sign-in instructions or choose an authentication method"},
 	{"clear", "clear the screen (the session keeps its history)"},
-	{"compact", "ask towa to compact the context"},
+	{"compact", "ask the agent to compact the context"},
 	{"cancel", "interrupt the running turn"},
 	{"expand", "toggle expanding all tool output"},
 	{"output", "[hidden|preview|full] how much tool output to show (no argument cycles)"},
@@ -247,37 +249,58 @@ func (u *UI) updateCompletion() {
 	}
 }
 
-// fileList lists files under cwd once, preferring git's view so ignored
-// files stay out.
+// fileList returns cached files under cwd, loading them off the UI
+// goroutine with a bounded timeout so @ completion never stalls input.
 func (u *UI) fileList() []string {
 	if u.files != nil {
 		return u.files
 	}
-	u.files = []string{}
-	out, err := exec.Command("git", "-C", u.opts.Cwd, "ls-files", "--cached", "--others", "--exclude-standard").Output()
+	if u.filesLoading {
+		return nil
+	}
+	u.filesLoading = true
+	cwd := u.opts.Cwd
+	go func() {
+		files := listProjectFiles(cwd)
+		u.post(func(u *UI) {
+			u.filesLoading = false
+			if u.opts.Cwd == cwd {
+				u.files = files
+				u.updateCompletion()
+			}
+		})
+	}()
+	return nil
+}
+
+func listProjectFiles(cwd string) []string {
+	files := []string{}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	out, err := exec.CommandContext(ctx, "git", "-C", cwd, "ls-files", "--cached", "--others", "--exclude-standard").Output()
+	cancel()
 	if err == nil {
 		for _, f := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 			if f != "" {
-				u.files = append(u.files, f)
+				files = append(files, f)
 			}
 		}
-		return u.files
+		return files
 	}
-	_ = filepath.WalkDir(u.opts.Cwd, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || len(u.files) > 20000 {
+	_ = filepath.WalkDir(cwd, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || len(files) > 20000 {
 			return filepath.SkipDir
 		}
 		name := d.Name()
-		if d.IsDir() && p != u.opts.Cwd && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" || name == "target") {
+		if d.IsDir() && p != cwd && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" || name == "target") {
 			return filepath.SkipDir
 		}
 		if !d.IsDir() {
-			rel, _ := filepath.Rel(u.opts.Cwd, p)
-			u.files = append(u.files, rel)
+			rel, _ := filepath.Rel(cwd, p)
+			files = append(files, rel)
 		}
 		return nil
 	})
-	return u.files
+	return files
 }
 
 func (u *UI) acceptCompletion() {
@@ -297,7 +320,7 @@ func (u *UI) handleEvent(ev tcell.Event) {
 	switch ev := ev.(type) {
 	case *tcell.EventResize:
 		u.sc.Sync()
-		renderSynced()
+		u.gfx.invalidate()
 	case *tcell.EventFocus:
 		u.handleFocus(ev)
 	case *tcell.EventClipboard:
@@ -554,6 +577,13 @@ func (u *UI) pickHistory() {
 func (u *UI) permKey(ev *tcell.EventKey) bool {
 	p := u.perms[0]
 	n := len(p.req.Options)
+	if n == 0 {
+		if ev.Key() == tcell.KeyEscape {
+			u.answerPermission(-1)
+			return true
+		}
+		return false
+	}
 	switch ev.Key() {
 	case tcell.KeyUp, tcell.KeyLeft:
 		p.sel = (p.sel + n - 1) % n
@@ -657,6 +687,8 @@ func (u *UI) localCommand(text string) bool {
 		u.blocks = nil
 		u.tools = map[acp.ToolCallId]*block{}
 		u.scroll = 0
+		u.rs.sel = selection{}
+		u.rs.search = searchState{}
 	case "cancel", "stop":
 		u.cancelTurn()
 	case "expand":
