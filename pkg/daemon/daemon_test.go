@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -35,11 +36,16 @@ type fakeAgent struct {
 	cancelled chan acp.SessionId
 	mu        sync.Mutex
 	logs      map[acp.SessionId][]acp.SessionUpdate
+	opts      map[acp.SessionId][]acp.SessionConfigOption
 	n         int
 }
 
 func runFakeAgent() {
-	a := &fakeAgent{logs: map[acp.SessionId][]acp.SessionUpdate{}, cancelled: make(chan acp.SessionId, 1)}
+	a := &fakeAgent{
+		logs:      map[acp.SessionId][]acp.SessionUpdate{},
+		opts:      map[acp.SessionId][]acp.SessionConfigOption{},
+		cancelled: make(chan acp.SessionId, 1),
+	}
 	a.conn = acp.NewAgentSideConnection(a, os.Stdout, os.Stdin, nil)
 	_ = a.conn.Serve(context.Background())
 }
@@ -61,10 +67,44 @@ func (a *fakeAgent) NewSession(context.Context, acp.NewSessionRequest) (acp.NewS
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.n++
+	id := acp.SessionId(fmt.Sprintf("s%d-%d", os.Getpid(), a.n))
 	model := acp.SessionConfigOptionCategoryModel
+	mode := acp.SessionConfigOptionCategoryMode
+	opts := []acp.SessionConfigOption{
+		{Select: &acp.SessionConfigOptionSelect{
+			Id: "model", Name: os.Getenv(fakeAgentEnv), Category: &model, CurrentValue: "m",
+			Options: acp.SessionConfigSelectOptions{Ungrouped: &acp.SessionConfigSelectOptionsUngrouped{
+				{Value: "m", Name: "m"},
+				{Value: "small", Name: "small"},
+				{Value: "big", Name: "big"},
+			}},
+		}},
+		{Select: &acp.SessionConfigOptionSelect{
+			Id: "mode", Name: "Mode", Category: &mode, CurrentValue: "default",
+			Options: acp.SessionConfigSelectOptions{Grouped: &acp.SessionConfigSelectOptionsGrouped{
+				{Group: "standard", Name: "Standard", Options: []acp.SessionConfigSelectOption{
+					{Value: "default", Name: "Default"},
+					{Value: "auto", Name: "Auto"},
+					{Value: "plan", Name: "Plan"},
+				}},
+			}},
+		}},
+		{Boolean: &acp.SessionConfigOptionBoolean{
+			Id: "thinking", Name: "Thinking", CurrentValue: false,
+		}},
+	}
+	a.opts[id] = opts
 	return acp.NewSessionResponse{
-		SessionId:     acp.SessionId(fmt.Sprintf("s%d-%d", os.Getpid(), a.n)),
-		ConfigOptions: []acp.SessionConfigOption{{Select: &acp.SessionConfigOptionSelect{Id: "model", Name: os.Getenv(fakeAgentEnv), Category: &model, CurrentValue: "m", Options: acp.SessionConfigSelectOptions{Ungrouped: &acp.SessionConfigSelectOptionsUngrouped{{Value: "m", Name: "m"}}}}}},
+		SessionId:     id,
+		ConfigOptions: opts,
+		Modes: &acp.SessionModeState{
+			CurrentModeId: "default",
+			AvailableModes: []acp.SessionMode{
+				{Id: "default", Name: "Default"},
+				{Id: "auto", Name: "Auto"},
+				{Id: "plan", Name: "Plan"},
+			},
+		},
 	}, nil
 }
 
@@ -148,12 +188,37 @@ func (a *fakeAgent) ResumeSession(context.Context, acp.ResumeSessionRequest) (ac
 	return acp.ResumeSessionResponse{}, nil
 }
 func (a *fakeAgent) SetSessionConfigOption(_ context.Context, p acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
-	model := acp.SessionConfigOptionCategoryModel
-	v := p.ValueId.Value
-	return acp.SetSessionConfigOptionResponse{ConfigOptions: []acp.SessionConfigOption{{Select: &acp.SessionConfigOptionSelect{
-		Id: "model", Name: "set", Category: &model, CurrentValue: v,
-		Options: acp.SessionConfigSelectOptions{Ungrouped: &acp.SessionConfigSelectOptionsUngrouped{{Value: v, Name: string(v)}}},
-	}}}}, nil
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var sid acp.SessionId
+	switch {
+	case p.ValueId != nil:
+		sid = p.ValueId.SessionId
+	case p.Boolean != nil:
+		sid = p.Boolean.SessionId
+	}
+	cur := a.opts[sid]
+	out := make([]acp.SessionConfigOption, len(cur))
+	for i, o := range cur {
+		switch {
+		case o.Select != nil:
+			s := *o.Select
+			if p.ValueId != nil && s.Id == p.ValueId.ConfigId {
+				s.CurrentValue = p.ValueId.Value
+			}
+			out[i] = acp.SessionConfigOption{Select: &s}
+		case o.Boolean != nil:
+			b := *o.Boolean
+			if p.Boolean != nil && b.Id == p.Boolean.ConfigId {
+				b.CurrentValue = p.Boolean.Value
+			}
+			out[i] = acp.SessionConfigOption{Boolean: &b}
+		default:
+			out[i] = o
+		}
+	}
+	a.opts[sid] = out
+	return acp.SetSessionConfigOptionResponse{ConfigOptions: out}, nil
 }
 func (a *fakeAgent) SetSessionMode(context.Context, acp.SetSessionModeRequest) (acp.SetSessionModeResponse, error) {
 	return acp.SetSessionModeResponse{}, nil
@@ -221,6 +286,12 @@ func (v *testViewer) waitFor(t *testing.T, want ...string) {
 
 func startDaemon(t *testing.T, dir string) (socket string, stop func()) {
 	t.Helper()
+	socket, _, stop = startDaemonProfiles(t, dir)
+	return socket, stop
+}
+
+func startDaemonProfiles(t *testing.T, dir string) (socket string, update func(string, func(*agent.Profile)), stop func()) {
+	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -228,6 +299,7 @@ func startDaemon(t *testing.T, dir string) (socket string, stop func()) {
 	socket = filepath.Join(dir, "d.sock")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
+	var mu sync.Mutex
 	profiles := map[string]agent.Profile{}
 	for _, name := range []string{"one", "two"} {
 		profiles[name] = agent.Profile{Name: name, Command: []string{"env", fakeAgentEnv + "=" + name, self}}
@@ -236,6 +308,13 @@ func startDaemon(t *testing.T, dir string) (socket string, stop func()) {
 		Name: "auto", Command: []string{"env", fakeAgentEnv + "=auto", self},
 		SessionOptions: map[string]string{"model": "big"}, AutoApprove: true,
 	}
+	update = func(name string, fn func(*agent.Profile)) {
+		mu.Lock()
+		defer mu.Unlock()
+		p := profiles[name]
+		fn(&p)
+		profiles[name] = p
+	}
 	t.Setenv("XDG_STATE_HOME", dir)
 	go func() {
 		done <- Run(ctx, Options{
@@ -243,7 +322,12 @@ func startDaemon(t *testing.T, dir string) (socket string, stop func()) {
 				if name == "" {
 					name = "one"
 				}
+				mu.Lock()
 				p, ok := profiles[name]
+				if ok {
+					p.SessionOptions = maps.Clone(p.SessionOptions)
+				}
+				mu.Unlock()
 				if !ok {
 					return p, fmt.Errorf("unknown profile %q", name)
 				}
@@ -260,7 +344,7 @@ func startDaemon(t *testing.T, dir string) (socket string, stop func()) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	return socket, func() {
+	return socket, update, func() {
 		cancel()
 		if err := <-done; err != nil {
 			t.Error(err)
@@ -560,8 +644,8 @@ func TestProfileDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ns.ConfigOptions) != 1 || ns.ConfigOptions[0].Select.CurrentValue != "big" {
-		t.Fatalf("new session options: %+v", ns.ConfigOptions)
+	if got := selectOptionValue(ns.ConfigOptions, "model"); got != "big" {
+		t.Fatalf("new session options model = %q, want big (%+v)", got, ns.ConfigOptions)
 	}
 	if _, err := v.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("x")}); err != nil {
 		t.Fatal(err)
@@ -570,4 +654,195 @@ func TestProfileDefaults(t *testing.T) {
 		t.Fatal("the viewer was asked despite auto_approve")
 	}
 	v.waitFor(t, "agent: echo x")
+}
+
+func selectOptionValue(opts []acp.SessionConfigOption, id string) acp.SessionConfigValueId {
+	for _, o := range opts {
+		if o.Select != nil && string(o.Select.Id) == id {
+			return o.Select.CurrentValue
+		}
+	}
+	return ""
+}
+
+func boolOptionValue(opts []acp.SessionConfigOption, id string) (bool, bool) {
+	for _, o := range opts {
+		if o.Boolean != nil && string(o.Boolean.Id) == id {
+			return o.Boolean.CurrentValue, true
+		}
+	}
+	return false, false
+}
+
+func sessionPID(id acp.SessionId) string {
+	pid, _, _ := strings.Cut(string(id), "-")
+	return pid
+}
+
+// TestProfileUpdatesWithoutRestart checks that changes to a profile's
+// SessionOptions and AutoApprove take effect on subsequent sessions and
+// permission requests without restarting the running upstream agent.
+func TestProfileUpdatesWithoutRestart(t *testing.T) {
+	dir := t.TempDir()
+	socket, update, stop := startDaemonProfiles(t, dir)
+	defer stop()
+	ctx := t.Context()
+
+	// Start the upstream for profile "one" with default settings.
+	v := connectViewer(t, socket, true)
+	s1, err := v.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := selectOptionValue(s1.ConfigOptions, "model"); got != "m" {
+		t.Fatalf("initial model = %q, want m", got)
+	}
+	if _, err := v.conn.Prompt(ctx, acp.PromptRequest{SessionId: s1.SessionId, Prompt: prompt("first")}); err != nil {
+		t.Fatal(err)
+	}
+	<-v.asked
+
+	// Update profile "one" while its upstream agent stays running.
+	update("one", func(p *agent.Profile) {
+		p.SessionOptions = map[string]string{"model": "big", "thinking": "true"}
+		p.AutoApprove = true
+	})
+
+	// A second viewer that never answers permissions should still succeed
+	// because AutoApprove now applies, and NewSession should get the new
+	// SessionOptions from the same agent process.
+	v2 := connectViewer(t, socket, false)
+	s2, err := v2.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sessionPID(s2.SessionId) != sessionPID(s1.SessionId) {
+		t.Fatalf("upstream agent restarted: session1=%s session2=%s", s1.SessionId, s2.SessionId)
+	}
+	if got := selectOptionValue(s2.ConfigOptions, "model"); got != "big" {
+		t.Fatalf("updated model = %q, want big", got)
+	}
+	if got, ok := boolOptionValue(s2.ConfigOptions, "thinking"); !ok || !got {
+		t.Fatalf("updated thinking = (%v, %v), want (true, true)", got, ok)
+	}
+	if _, err := v2.conn.Prompt(ctx, acp.PromptRequest{SessionId: s2.SessionId, Prompt: prompt("second")}); err != nil {
+		t.Fatal(err)
+	}
+	if len(v2.asked) != 0 {
+		t.Fatal("viewer was asked despite updated auto_approve=true")
+	}
+	v2.waitFor(t, "agent: echo second")
+
+	// Turning auto_approve back off should immediately resume asking viewers.
+	update("one", func(p *agent.Profile) {
+		p.AutoApprove = false
+	})
+	if _, err := v.conn.Prompt(ctx, acp.PromptRequest{SessionId: s1.SessionId, Prompt: prompt("third")}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-v.asked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("viewer was not asked after auto_approve changed to false")
+	}
+}
+
+// TestNewSessionSyncsMode checks that when applyDefaults changes mode,
+// both NewSession's response and a subsequent LoadSession return the
+// synced CurrentModeId.
+func TestNewSessionSyncsMode(t *testing.T) {
+	dir := t.TempDir()
+	socket, update, stop := startDaemonProfiles(t, dir)
+	defer stop()
+	ctx := t.Context()
+
+	update("one", func(p *agent.Profile) {
+		p.SessionOptions = map[string]string{"mode": "auto"}
+	})
+
+	a := connectViewer(t, socket, true)
+	ns, err := a.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ns.Modes == nil || ns.Modes.CurrentModeId != "auto" {
+		t.Fatalf("NewSession modes = %+v, want CurrentModeId=auto", ns.Modes)
+	}
+
+	b := connectViewer(t, socket, true)
+	ls, err := b.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: ns.SessionId, Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ls.Modes == nil || ls.Modes.CurrentModeId != "auto" {
+		t.Fatalf("LoadSession modes = %+v, want CurrentModeId=auto", ls.Modes)
+	}
+}
+
+// TestOptionsOverlaysCurrentProfile checks that _wist/options overlays
+// the profile's current SessionOptions onto the stored option template
+// for flat selects, grouped selects and booleans while ignoring invalid values.
+func TestOptionsOverlaysCurrentProfile(t *testing.T) {
+	dir := t.TempDir()
+	socket, update, stop := startDaemonProfiles(t, dir)
+	defer stop()
+	ctx := t.Context()
+
+	v := connectViewer(t, socket, true)
+	if _, err := v.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}}); err != nil {
+		t.Fatal(err)
+	}
+
+	update("one", func(p *agent.Profile) {
+		p.SessionOptions = map[string]string{
+			"model":    "small",
+			"mode":     "plan",
+			"thinking": "true",
+		}
+	})
+
+	fetchOptions := func() []acp.SessionConfigOption {
+		t.Helper()
+		raw, err := v.conn.SendExtensionRequest(ctx, MethodOptions, map[string]any{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r struct {
+			ConfigOptions []acp.SessionConfigOption `json:"configOptions"`
+		}
+		if err := json.Unmarshal(raw, &r); err != nil {
+			t.Fatal(err)
+		}
+		return r.ConfigOptions
+	}
+
+	opts := fetchOptions()
+	if got := selectOptionValue(opts, "model"); got != "small" {
+		t.Fatalf("_wist/options model = %q, want small", got)
+	}
+	if got := selectOptionValue(opts, "mode"); got != "plan" {
+		t.Fatalf("_wist/options mode = %q, want plan", got)
+	}
+	if got, ok := boolOptionValue(opts, "thinking"); !ok || !got {
+		t.Fatalf("_wist/options thinking = (%v, %v), want (true, true)", got, ok)
+	}
+
+	// Invalid select and boolean values must not corrupt stored defaults.
+	update("one", func(p *agent.Profile) {
+		p.SessionOptions = map[string]string{
+			"model":    "nonexistent",
+			"mode":     "bogus",
+			"thinking": "not-a-bool",
+		}
+	})
+	opts = fetchOptions()
+	if got := selectOptionValue(opts, "model"); got != "m" {
+		t.Fatalf("_wist/options invalid model = %q, want stored m", got)
+	}
+	if got := selectOptionValue(opts, "mode"); got != "default" {
+		t.Fatalf("_wist/options invalid mode = %q, want stored default", got)
+	}
+	if got, ok := boolOptionValue(opts, "thinking"); !ok || got {
+		t.Fatalf("_wist/options invalid thinking = (%v, %v), want stored (false, true)", got, ok)
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 
 	acp "github.com/gfx-labs/go-acp"
@@ -170,12 +171,13 @@ func (v *viewer) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.N
 		return resp, err
 	}
 	resp.ConfigOptions = d.applyDefaults(ctx, up, resp.SessionId, resp.ConfigOptions)
+	syncMode(resp.Modes, resp.ConfigOptions)
 	if err := d.store.Touch(d.ctx, resp.SessionId, p.Cwd, v.profile); err != nil {
 		d.log.Warn("store session", "session", resp.SessionId, "err", err)
 	}
 	d.mu.Lock()
 	s := d.sessionLocked(resp.SessionId, p.Cwd)
-	s.profile, s.up, s.config, s.modes = v.profile, up, resp.ConfigOptions, resp.Modes
+	s.profile, s.up, s.config, s.modes = v.profile, up, resp.ConfigOptions, cloneModes(resp.Modes)
 	d.attachLocked(s, v)
 	d.mu.Unlock()
 	if err := d.store.SaveOptions(d.ctx, v.profile, resp.ConfigOptions, true); err != nil {
@@ -204,7 +206,7 @@ func (v *viewer) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 		return acp.LoadSessionResponse{}, err
 	}
 	d.attachLocked(s, v)
-	resp := acp.LoadSessionResponse{ConfigOptions: s.config, Modes: s.modes}
+	resp := acp.LoadSessionResponse{ConfigOptions: s.config, Modes: cloneModes(s.modes)}
 	// ACP has the agent replay a session before answering session/load.
 	// Wait until the queued replay is written, so the client can treat
 	// the response as the end of the replay.
@@ -561,8 +563,91 @@ func (v *viewer) options(ctx context.Context, _ string, _ jsontext.Value) (any, 
 	}
 	if opts == nil {
 		opts = []acp.SessionConfigOption{}
+	} else if prof, err := v.d.resolve(v.profile); err == nil {
+		opts = overlayProfileOptions(opts, prof.SessionOptions)
 	}
 	return map[string]any{"configOptions": opts}, nil
+}
+
+// syncMode updates modes.CurrentModeId from the mode select option in opts
+// so mode state stays aligned with config options after defaults apply.
+func syncMode(modes *acp.SessionModeState, opts []acp.SessionConfigOption) {
+	if modes == nil {
+		return
+	}
+	for _, o := range opts {
+		s := o.Select
+		if s == nil {
+			continue
+		}
+		if (s.Category != nil && *s.Category == acp.SessionConfigOptionCategoryMode) || s.Id == "mode" {
+			if s.CurrentValue != "" {
+				modes.CurrentModeId = acp.SessionModeId(s.CurrentValue)
+			}
+			return
+		}
+	}
+}
+
+func cloneModes(m *acp.SessionModeState) *acp.SessionModeState {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	return &cp
+}
+
+// overlayProfileOptions returns a copy of opts with matching profile
+// SessionOptions applied as current values, without mutating opts.
+func overlayProfileOptions(opts []acp.SessionConfigOption, values map[string]string) []acp.SessionConfigOption {
+	if len(opts) == 0 || len(values) == 0 {
+		return opts
+	}
+	out := make([]acp.SessionConfigOption, len(opts))
+	for i, o := range opts {
+		switch {
+		case o.Select != nil:
+			s := *o.Select
+			if v, ok := values[string(s.Id)]; ok {
+				val := acp.SessionConfigValueId(v)
+				if hasSelectValue(s.Options, val) {
+					s.CurrentValue = val
+				}
+			}
+			out[i] = acp.SessionConfigOption{Select: &s}
+		case o.Boolean != nil:
+			b := *o.Boolean
+			if v, ok := values[string(b.Id)]; ok {
+				if on, err := strconv.ParseBool(v); err == nil {
+					b.CurrentValue = on
+				}
+			}
+			out[i] = acp.SessionConfigOption{Boolean: &b}
+		default:
+			out[i] = o
+		}
+	}
+	return out
+}
+
+func hasSelectValue(opts acp.SessionConfigSelectOptions, want acp.SessionConfigValueId) bool {
+	if opts.Ungrouped != nil {
+		for _, c := range *opts.Ungrouped {
+			if c.Value == want {
+				return true
+			}
+		}
+	}
+	if opts.Grouped != nil {
+		for _, g := range *opts.Grouped {
+			for _, c := range g.Options {
+				if c.Value == want {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (v *viewer) watch(context.Context, string, jsontext.Value) (any, *acp.RequestError) {

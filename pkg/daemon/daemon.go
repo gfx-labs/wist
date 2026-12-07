@@ -149,6 +149,17 @@ func (d *Daemon) resolve(name string) (agent.Profile, error) {
 	return p, nil
 }
 
+// currentProfile returns the latest configuration of up's profile, falling
+// back to the profile up started with if resolving fails.
+func (d *Daemon) currentProfile(up *upstream) agent.Profile {
+	p, err := d.resolve(up.profile.Name)
+	if err != nil {
+		d.log.Warn("resolve profile", "profile", up.profile.Name, "err", err)
+		return up.profile
+	}
+	return p
+}
+
 // agent returns the running agent of the profile, starting it when there
 // is none.
 func (d *Daemon) agent(profile string) (*upstream, error) {
@@ -411,8 +422,9 @@ func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 // returns the session's options afterwards. An option the agent does not
 // offer, or rejects, is logged and skipped.
 func (d *Daemon) applyDefaults(ctx context.Context, up *upstream, id acp.SessionId, opts []acp.SessionConfigOption) []acp.SessionConfigOption {
-	for _, key := range slices.Sorted(maps.Keys(up.profile.SessionOptions)) {
-		value := up.profile.SessionOptions[key]
+	prof := d.currentProfile(up)
+	for _, key := range slices.Sorted(maps.Keys(prof.SessionOptions)) {
+		value := prof.SessionOptions[key]
 		var req acp.SetSessionConfigOptionRequest
 		for _, o := range opts {
 			switch {
@@ -421,19 +433,19 @@ func (d *Daemon) applyDefaults(ctx context.Context, up *upstream, id acp.Session
 			case o.Boolean != nil && string(o.Boolean.Id) == key:
 				on, err := strconv.ParseBool(value)
 				if err != nil {
-					d.log.Warn("profile option is not a boolean", "profile", up.profile.Name, "option", key, "value", value)
+					d.log.Warn("profile option is not a boolean", "profile", prof.Name, "option", key, "value", value)
 					continue
 				}
 				req.Boolean = &acp.SetSessionConfigOptionBoolean{SessionId: id, ConfigId: o.Boolean.Id, Value: on}
 			}
 		}
 		if req.ValueId == nil && req.Boolean == nil {
-			d.log.Warn("the agent offers no such option", "profile", up.profile.Name, "option", key)
+			d.log.Warn("the agent offers no such option", "profile", prof.Name, "option", key)
 			continue
 		}
 		resp, err := up.conn.SetSessionConfigOption(ctx, req)
 		if err != nil {
-			d.log.Warn("set profile option", "profile", up.profile.Name, "option", key, "value", value, "err", err)
+			d.log.Warn("set profile option", "profile", prof.Name, "option", key, "value", value, "err", err)
 			continue
 		}
 		opts = resp.ConfigOptions
@@ -456,7 +468,7 @@ func autoAnswer(req acp.RequestPermissionRequest) (acp.PermissionOptionId, bool)
 
 func (c *client) RequestPermission(ctx context.Context, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	d := c.d
-	if c.up.profile.AutoApprove {
+	if d.currentProfile(c.up).AutoApprove {
 		if id, ok := autoAnswer(req); ok {
 			return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{Selected: &acp.RequestPermissionOutcomeSelected{OptionId: id}}}, nil
 		}
