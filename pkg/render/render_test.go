@@ -152,3 +152,44 @@ func TestMermaidInMarkdown(t *testing.T) {
 		t.Errorf("mermaid not drawn:\n%s", out)
 	}
 }
+
+func TestHighlightBlockStyleFollowsThemeAndHTMLUTF8(t *testing.T) {
+	defer ApplyTheme("dark", nil)
+	ApplyTheme("light", nil)
+	sp, st := highlightLine("/* comment */", "go", 0)
+	if st != 0 || len(sp) != 1 || sp[0].St != stComment {
+		t.Fatalf("go block comment did not follow light theme: got %v, want %v", sp, stComment)
+	}
+	py, _ := highlightLine(`"""doc"""`, "python", 0)
+	if len(py) != 1 || py[0].St != stString {
+		t.Fatalf("python docstring did not follow light theme: got %v, want %v", py, stString)
+	}
+	html := highlight(`<div x=日本語>`, "html")
+	var joined strings.Builder
+	for _, s := range html {
+		joined.WriteString(s.Text)
+	}
+	if joined.String() != `<div x=日本語>` {
+		t.Fatalf("html UTF-8 corrupted: %q", joined.String())
+	}
+}
+
+func TestMarkdownEdgeCases(t *testing.T) {
+	// Zero/negative width must not panic on horizontal rules.
+	if out := Markdown("---\nhello", -5, StBase); len(out) == 0 {
+		t.Fatal("negative width rendered nothing")
+	}
+	// Shortcut ref link must not corrupt an inline link with the same text.
+	out := text(Markdown("see [docs](https://inline.example) and [Docs]\n\n[docs]: https://ref.example", 120, StBase))
+	if strings.Contains(out, "ref.example) (https://inline.example") || !strings.Contains(out, "inline.example") || !strings.Contains(out, "ref.example") {
+		t.Fatalf("ref link corrupted inline link: %q", out)
+	}
+	// Mermaid wide CJK runes should keep box border widths consistent.
+	dia := Mermaid("graph TD\n  A[日本語]")
+	if len(dia) != 3 {
+		t.Fatalf("expected 3 box lines, got %d", len(dia))
+	}
+	if dia[0].Width() != dia[1].Width() || dia[1].Width() != dia[2].Width() {
+		t.Fatalf("mermaid wide box misaligned: widths %d, %d, %d", dia[0].Width(), dia[1].Width(), dia[2].Width())
+	}
+}

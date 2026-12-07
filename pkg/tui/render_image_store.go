@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"encoding/base64"
 	"fmt"
 	"os"
 	"strconv"
@@ -29,16 +28,20 @@ type storedImage struct {
 	w, h int
 }
 
-type imageStore struct {
-	list  []*storedImage
-	total int
-	seq   int
-	cur   int            // index into list of the panel's image
-	seen  map[string]int // image key -> number, kept after eviction
-	base  uint32
+type seenImage struct {
+	num, w, h int
 }
 
-var imgs imageStore
+type imageStore struct {
+	list    []*storedImage
+	total   int
+	seq     int
+	cur     int                  // index into list of the panel's image
+	seen    map[string]seenImage // image key -> number and dimensions, kept after eviction
+	base    uint32
+	onEvict func(*storedImage)
+	onAdd   func()
+}
 
 // imageKey identifies base64 data cheaply so re-rendered tool output does
 // not decode the same image again.
@@ -49,29 +52,26 @@ func imageKey(mime, data string) string {
 	return mime + "\x00" + strconv.Itoa(len(data)) + "\x00" + data[:64] + data[len(data)-64:]
 }
 
-// addB64 stores base64 image data and returns its number. Data seen
-// before (re-rendered blocks) keeps its number and is not stored again,
-// even after eviction.
-func (s *imageStore) addB64(name, mime, data string) int {
+// addB64 stores base64 image data and returns its number and pixel size.
+// Data seen before (re-rendered blocks) keeps its number and is not stored
+// again, even after eviction.
+func (s *imageStore) addB64(name, mime, data string) (num, w, h int) {
 	key := imageKey(mime, data)
-	if n, ok := s.seen[key]; ok {
-		return n
+	if prev, ok := s.seen[key]; ok {
+		return prev.num, prev.w, prev.h
 	}
-	raw, err := base64.StdEncoding.DecodeString(data)
+	raw, err := decodeBase64(data)
 	if err != nil {
-		raw, err = base64.RawStdEncoding.DecodeString(data)
-		if err != nil {
-			return 0
-		}
+		return 0, 0, 0
 	}
 	im := s.add(name, mime, raw)
-	s.seen[key] = im.num
-	return im.num
+	s.seen[key] = seenImage{num: im.num, w: im.w, h: im.h}
+	return im.num, im.w, im.h
 }
 
 func (s *imageStore) add(name, mime string, data []byte) *storedImage {
 	if s.seen == nil {
-		s.seen = map[string]int{}
+		s.seen = map[string]seenImage{}
 	}
 	if s.base == 0 {
 		// Spread ids by process so two wists in one terminal do not clash.
@@ -89,14 +89,26 @@ func (s *imageStore) add(name, mime string, data []byte) *storedImage {
 		old := s.list[0]
 		s.total -= len(old.data)
 		s.list = s.list[1:]
-		imageForget(old)
+		if s.onEvict != nil {
+			s.onEvict(old)
+		}
 	}
 	// The newest image becomes the panel's, like the newest diagram.
 	s.cur = len(s.list) - 1
-	if rs.panel.mode != "tool" {
-		rs.panel.mode = "image"
+	if s.onAdd != nil {
+		s.onAdd()
 	}
 	return im
+}
+
+func (s *imageStore) reset() {
+	for _, im := range s.list {
+		if s.onEvict != nil {
+			s.onEvict(im)
+		}
+	}
+	onEvict, onAdd := s.onEvict, s.onAdd
+	*s = imageStore{onEvict: onEvict, onAdd: onAdd}
 }
 
 func (s *imageStore) byNum(n int) int {
@@ -116,10 +128,6 @@ func (s *imageStore) current() *storedImage {
 	return s.list[s.cur]
 }
 
-func imageSizeBytes(b []byte) (int, int) {
-	return imageSize(base64.StdEncoding.EncodeToString(b[:min(len(b), 3*1024)]))
-}
-
 func sizeLabel(n int) string {
 	if n >= 1<<20 {
 		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
@@ -130,7 +138,7 @@ func sizeLabel(n int) string {
 // storeAttachment registers a prompt attachment and returns its line for
 // the user block.
 func (u *UI) storeAttachment(a attachment) string {
-	im := imgs.add(a.name, a.mime, a.data)
+	im := u.imgs.add(a.name, a.mime, a.data)
 	s := fmt.Sprintf("%s%d %s", render.ImageMarker, im.num, a.name)
 	if im.w > 0 {
 		s += fmt.Sprintf(" %dx%d", im.w, im.h)
@@ -159,26 +167,19 @@ func imageNumIn(l render.Line) int {
 
 // openImage shows image number n in the side panel.
 func (u *UI) openImage(n int) {
-	i := imgs.byNum(n)
+	i := u.imgs.byNum(n)
 	if i < 0 {
 		u.notify(fmt.Sprintf("image #%d is no longer kept (last %d)", n, maxStoredImages))
 		return
 	}
-	imgs.cur = i
-	rs.panel.open, rs.panel.mode, rs.panel.scroll = true, "image", 0
+	u.imgs.cur = i
+	u.rs.panel.open, u.rs.panel.mode, u.rs.panel.scroll = true, "image", 0
 }
 
 func (u *UI) cycleImage(d int) {
-	if len(imgs.list) == 0 {
+	if len(u.imgs.list) == 0 {
 		u.notify("no images")
 		return
 	}
-	imgs.cur = (imgs.cur + d + len(imgs.list)) % len(imgs.list)
+	u.imgs.cur = (u.imgs.cur + d + len(u.imgs.list)) % len(u.imgs.list)
 }
-
-// imageForget drops terminal-side state for an evicted image.
-func imageForget(im *storedImage) { gfx.forget(im) }
-
-// renderSynced tells the image code the screen was fully repainted
-// (Sync, resize, suspend/resume), so pixel overlays must be drawn again.
-func renderSynced() { gfx.invalidate() }

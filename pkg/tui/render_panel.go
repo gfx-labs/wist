@@ -26,25 +26,25 @@ type panelState struct {
 func (u *UI) togglePanel(mode string) {
 	switch mode {
 	case "diagram", "tool", "image":
-		rs.panel.open, rs.panel.mode = true, mode
+		u.rs.panel.open, u.rs.panel.mode = true, mode
 	case "", "toggle":
-		rs.panel.open = !rs.panel.open
+		u.rs.panel.open = !u.rs.panel.open
 	case "off", "close":
-		rs.panel.open = false
+		u.rs.panel.open = false
 	default:
 		u.notify("usage: /panel [diagram|tool|image|off]")
 		return
 	}
-	rs.panel.scroll = 0
-	if !rs.panel.open {
-		rs.panel.cacheLines, rs.panel.cacheKey = nil, ""
+	u.rs.panel.scroll = 0
+	if !u.rs.panel.open {
+		u.rs.panel.cacheLines, u.rs.panel.cacheKey = nil, ""
 	}
 }
 
 // panelContent picks what the panel shows and renders it for width w.
 func (u *UI) panelContent(w int) (string, []render.Line) {
-	mode := rs.panel.mode
-	src := rs.panel.pinned
+	mode := u.rs.panel.mode
+	src := u.rs.panel.pinned
 	if src == "" {
 		for i := len(u.blocks) - 1; i >= 0 && src == ""; i-- {
 			b := u.blocks[i]
@@ -61,21 +61,21 @@ func (u *UI) panelContent(w int) (string, []render.Line) {
 	}
 	if mode != "tool" && src != "" {
 		key := "d\x00" + src
-		if rs.panel.cacheKey != key {
+		if u.rs.panel.cacheKey != key {
 			ls := render.Mermaid(src)
 			if ls == nil {
 				for _, s := range strings.Split(src, "\n") {
 					ls = append(ls, render.Line{{Text: s, St: render.StDim}})
 				}
 			}
-			rs.panel.cacheKey, rs.panel.cacheLines = key, ls
+			u.rs.panel.cacheKey, u.rs.panel.cacheLines = key, ls
 		}
-		return "diagram", rs.panel.cacheLines
+		return "diagram", u.rs.panel.cacheLines
 	}
 	for i := len(u.blocks) - 1; i >= 0; i-- {
 		if b := u.blocks[i]; b.kind == kindTool {
-			body := b.bodyLines(w)
-			head := b.toolLines(w, false, toolOutputHidden)[0]
+			body := b.bodyLines(w, &u.imgs)
+			head := b.toolLines(w, false, toolOutputHidden, &u.imgs)[0]
 			return "tool", append([]render.Line{head, {}}, body...)
 		}
 	}
@@ -84,7 +84,7 @@ func (u *UI) panelContent(w int) (string, []render.Line) {
 
 func (u *UI) drawSidePanel(x, top, w, bottom int) {
 	sc := u.sc
-	rs.panel.x, rs.panel.top, rs.panel.bottom = x-1, top, bottom
+	u.rs.panel.x, u.rs.panel.top, u.rs.panel.bottom = x-1, top, bottom
 	for y := top; y <= bottom; y++ {
 		sc.SetContent(x-1, y, '│', nil, render.StFaint)
 	}
@@ -100,7 +100,7 @@ func (u *UI) drawSidePanel(x, top, w, bottom int) {
 		}
 		top++
 	}
-	if rs.panel.mode == "image" && imgs.current() != nil {
+	if u.rs.panel.mode == "image" && u.imgs.current() != nil {
 		render.DrawStr(sc, x+1, top, x+w, " image · alt+i ", render.StAccent.Bold(true))
 		u.drawImagePanel(x+1, top+1, w-2, bottom)
 		return
@@ -113,14 +113,14 @@ func (u *UI) drawSidePanel(x, top, w, bottom int) {
 	if h <= 0 {
 		return
 	}
-	rs.panel.scroll = min(rs.panel.scroll, max(0, len(body)-h))
-	for i, l := range body[rs.panel.scroll:] {
+	u.rs.panel.scroll = min(u.rs.panel.scroll, max(0, len(body)-h))
+	for i, l := range body[u.rs.panel.scroll:] {
 		if i >= h {
 			break
 		}
 		render.DrawLine(sc, x+1, top+i, x+w, l)
 	}
-	if more := len(body) - rs.panel.scroll - h; more > 0 {
+	if more := len(body) - u.rs.panel.scroll - h; more > 0 {
 		msg := " ↓ " + strconv.Itoa(more) + " "
 		render.DrawStr(sc, x+w-uniseg.StringWidth(msg)-1, bottom, x+w, msg, tcell.StyleDefault.Foreground(render.CText).Background(render.CSelBg))
 	}

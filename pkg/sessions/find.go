@@ -3,9 +3,27 @@ package sessions
 import (
 	"context"
 	"strings"
+	"time"
 
 	acp "github.com/gfx-labs/go-acp"
 )
+
+// CompareUpdatedAt compares two optional RFC3339/RFC3339Nano timestamps so
+// newest sorts first and missing/unparseable timestamps sort last.
+func CompareUpdatedAt(a, b *string) int {
+	as, bs := deref(a), deref(b)
+	at, aerr := time.Parse(time.RFC3339Nano, as)
+	bt, berr := time.Parse(time.RFC3339Nano, bs)
+	switch {
+	case aerr != nil && berr != nil:
+		return strings.Compare(as, bs)
+	case aerr != nil:
+		return 1
+	case berr != nil:
+		return -1
+	}
+	return bt.Compare(at)
+}
 
 // Find returns the sessions ref names: the session whose id is ref, else
 // those whose title equals ref ignoring case, else those whose title

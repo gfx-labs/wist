@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/uniseg"
@@ -80,6 +81,9 @@ var bullets = []string{"• ", "◦ ", "▪ ", "‣ "}
 
 // MarkdownDoc is Markdown that also reports the fenced code blocks.
 func MarkdownDoc(md string, width int, base tcell.Style) ([]Line, []CodeRef) {
+	if width < 4 {
+		width = 4
+	}
 	var out []Line
 	var codes []CodeRef
 	lines := strings.Split(md, "\n")
@@ -494,7 +498,12 @@ func emphasisEdge(s string, i int) bool {
 	if s[i] == '_' && !prevSpace && !nextSpace {
 		return false // snake_case
 	}
-	return prevSpace || nextSpace || i+1 >= len(s) || !isWord(rune(s[i+1])) || !isWord(rune(s[i-1]))
+	if prevSpace || nextSpace {
+		return true
+	}
+	prev, _ := utf8.DecodeLastRuneInString(s[:i])
+	next, _ := utf8.DecodeRuneInString(s[i+1:])
+	return !isWord(next) || !isWord(prev)
 }
 
 func isWord(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
@@ -623,16 +632,39 @@ func inlineRefs(s string, base tcell.Style, refs map[string]string) []Span {
 					}
 					return m
 				})
-				// Shortcut form [text] with a definition.
-				for id, u := range refs {
-					t = strings.ReplaceAll(t, "["+id+"]", "["+id+"]("+u+")")
-				}
-				t = strings.ReplaceAll(t, ")(", ") (")
+				// Shortcut form [text] with a definition, skipping [text](...) and [text][...].
+				t = expandShortcutRefs(t, refs)
 			}
 			return t
 		})
 	}
 	return inline(s, base)
+}
+
+func expandShortcutRefs(s string, refs map[string]string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] == '[' {
+			if close := strings.IndexByte(s[i+1:], ']'); close > 0 {
+				end := i + 1 + close
+				next := byte(0)
+				if end+1 < len(s) {
+					next = s[end+1]
+				}
+				label := s[i+1 : end]
+				if next != '(' && next != '[' && !strings.ContainsRune(label, '[') {
+					if u, ok := refs[strings.ToLower(label)]; ok {
+						b.WriteString("[" + label + "](" + u + ")")
+						i = end + 1
+						continue
+					}
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
 }
 
 // mapOutsideCode applies f to the parts of s that are not `code spans`.

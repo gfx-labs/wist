@@ -9,11 +9,15 @@ import (
 	"strings"
 
 	acp "github.com/gfx-labs/go-acp"
+	"github.com/gfx-labs/wist/pkg/agent"
 )
 
 // client answers the agent. Updates arrive on the connection goroutine in
 // order; all runner state is touched under r.out.mu.
-type client struct{ r *runner }
+type client struct {
+	agent.NopClient
+	r *runner
+}
 
 var _ acp.Client = (*client)(nil)
 
@@ -330,11 +334,15 @@ func (c *client) RequestPermission(ctx context.Context, req acp.RequestPermissio
 		r.out.mu.Unlock()
 	}()
 
+	ttyReader := bufio.NewReader(tty)
 	lines := make(chan string, 1)
-	go func() {
-		s, _ := bufio.NewReader(tty).ReadString('\n')
-		lines <- s
-	}()
+	readLine := func() {
+		go func() {
+			s, _ := ttyReader.ReadString('\n')
+			lines <- s
+		}()
+	}
+	readLine()
 	for {
 		select {
 		case <-ctx.Done():
@@ -346,50 +354,10 @@ func (c *client) RequestPermission(ctx context.Context, req acp.RequestPermissio
 			if s == "" { // EOF
 				return reject("no answer")
 			}
+			r.out.mu.Lock()
 			fmt.Fprint(r.o.Stderr, "answer y, a, n or an option number: ")
-			go func() {
-				s, _ := bufio.NewReader(tty).ReadString('\n')
-				lines <- s
-			}()
+			r.out.mu.Unlock()
+			readLine()
 		}
 	}
-}
-
-// Elicitation, files and terminals are not advertised, so a conforming
-// agent never calls them.
-
-func (c *client) CompleteElicitation(context.Context, acp.CompleteElicitationNotification) error {
-	return nil
-}
-
-func (c *client) CreateElicitation(context.Context, acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
-	return acp.CreateElicitationResponse{}, acp.NewMethodNotFound(acp.ClientMethodElicitationCreate)
-}
-
-func (c *client) ReadTextFile(context.Context, acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
-	return acp.ReadTextFileResponse{}, acp.NewMethodNotFound(acp.ClientMethodFsReadTextFile)
-}
-
-func (c *client) WriteTextFile(context.Context, acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
-	return acp.WriteTextFileResponse{}, acp.NewMethodNotFound(acp.ClientMethodFsWriteTextFile)
-}
-
-func (c *client) CreateTerminal(context.Context, acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
-	return acp.CreateTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalCreate)
-}
-
-func (c *client) KillTerminal(context.Context, acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
-	return acp.KillTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalKill)
-}
-
-func (c *client) TerminalOutput(context.Context, acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
-	return acp.TerminalOutputResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalOutput)
-}
-
-func (c *client) ReleaseTerminal(context.Context, acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
-	return acp.ReleaseTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalRelease)
-}
-
-func (c *client) WaitForTerminalExit(context.Context, acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
-	return acp.WaitForTerminalExitResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalWaitForExit)
 }

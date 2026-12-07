@@ -10,11 +10,11 @@ import (
 
 // Hooks owned by the rendering code (code blocks, selection, search,
 // panels). The input code calls them first and stops when they report the
-// event was handled. State lives in rs (render_state.go); there is one UI.
+// event was handled. State lives on UI (u.rs).
 
 // renderKey handles a key meant for rendering features.
 func (u *UI) renderKey(ev *tcell.EventKey) bool {
-	if rs.search.open && u.searchKey(ev) {
+	if u.rs.search.open && u.searchKey(ev) {
 		return true
 	}
 	if ev.Modifiers()&tcell.ModAlt != 0 && ev.Key() == tcell.KeyRune {
@@ -29,19 +29,19 @@ func (u *UI) renderKey(ev *tcell.EventKey) bool {
 			u.togglePanel("")
 			return true
 		case r == '[' || r == ']':
-			if rs.panel.open && rs.panel.mode == "image" {
+			if u.rs.panel.open && u.rs.panel.mode == "image" {
 				u.cycleImage(map[rune]int{'[': -1, ']': 1}[r])
 				return true
 			}
 		}
 	}
 	if ev.Key() == tcell.KeyRune && ev.Modifiers() == 0 && (ev.Rune() == '[' || ev.Rune() == ']') &&
-		rs.panel.open && rs.panel.mode == "image" && len(u.ed.Buf) == 0 && len(imgs.list) > 1 {
+		u.rs.panel.open && u.rs.panel.mode == "image" && len(u.ed.Buf) == 0 && len(u.imgs.list) > 1 {
 		u.cycleImage(map[rune]int{'[': -1, ']': 1}[ev.Rune()])
 		return true
 	}
-	if ev.Key() == tcell.KeyEscape && rs.sel.active {
-		rs.sel = selection{}
+	if ev.Key() == tcell.KeyEscape && u.rs.sel.active {
+		u.rs.sel = selection{}
 		return true
 	}
 	return false
@@ -52,43 +52,43 @@ func (u *UI) renderKey(ev *tcell.EventKey) bool {
 func (u *UI) renderMouse(ev *tcell.EventMouse) bool {
 	x, y := ev.Position()
 	btn := ev.Buttons()
-	v := rs.view
-	if rs.panel.open && x >= rs.panel.x && y >= rs.panel.top && y <= rs.panel.bottom {
+	v := u.rs.view
+	if u.rs.panel.open && x >= u.rs.panel.x && y >= u.rs.panel.top && y <= u.rs.panel.bottom {
 		switch btn {
 		case tcell.WheelUp:
-			rs.panel.scroll = max(0, rs.panel.scroll-3)
+			u.rs.panel.scroll = max(0, u.rs.panel.scroll-3)
 			return true
 		case tcell.WheelDown:
-			rs.panel.scroll += 3
+			u.rs.panel.scroll += 3
 			return true
 		}
-		return btn == tcell.Button1 || btn == tcell.ButtonNone && !rs.sel.dragging
+		return btn == tcell.Button1 || btn == tcell.ButtonNone && !u.rs.sel.dragging
 	}
 	switch {
 	case btn&tcell.Button1 != 0:
 		inside := y >= v.top && y <= v.bottom && x < v.x+v.w
-		if !rs.sel.dragging {
+		if !u.rs.sel.dragging {
 			if !inside {
 				return false
 			}
 			li := v.start + y - v.top
-			if li < len(rs.lines) {
-				if n := imageNumIn(rs.lines[li]); n > 0 {
+			if li < len(u.rs.lines) {
+				if n := imageNumIn(u.rs.lines[li]); n > 0 {
 					u.openImage(n)
 					return true
 				}
 			}
-			if ce := rs.codeAt(li); ce != nil {
+			if ce := u.rs.codeAt(li); ce != nil {
 				if ce.ref.Closed {
 					u.copyCodeEntry(ce)
 					if strings.EqualFold(ce.ref.Lang, "mermaid") {
-						rs.panel.pinned = ce.ref.Text
+						u.rs.panel.pinned = ce.ref.Text
 					}
 				}
 				return true
 			}
-			rs.sel = selection{active: true, dragging: true, a: pos{li, max(0, x-v.x)}}
-			rs.sel.b = rs.sel.a
+			u.rs.sel = selection{active: true, dragging: true, a: pos{li, max(0, x-v.x)}}
+			u.rs.sel.b = u.rs.sel.a
 			return true
 		}
 		// Dragging: autoscroll at the edges.
@@ -99,13 +99,13 @@ func (u *UI) renderMouse(ev *tcell.EventMouse) bool {
 			u.scroll = max(0, u.scroll-1)
 			y = v.bottom
 		}
-		rs.sel.b = pos{v.start + y - v.top, max(0, x-v.x)}
+		u.rs.sel.b = pos{v.start + y - v.top, max(0, x-v.x)}
 		return true
-	case btn == tcell.ButtonNone && rs.sel.dragging:
-		rs.sel.dragging = false
-		text := selectedText(rs.lines, rs.sel.a, rs.sel.b)
-		if rs.sel.a == rs.sel.b || strings.TrimSpace(text) == "" {
-			rs.sel = selection{}
+	case btn == tcell.ButtonNone && u.rs.sel.dragging:
+		u.rs.sel.dragging = false
+		text := selectedText(u.rs.lines, u.rs.sel.a, u.rs.sel.b)
+		if u.rs.sel.a == u.rs.sel.b || strings.TrimSpace(text) == "" {
+			u.rs.sel = selection{}
 			return true
 		}
 		u.sc.SetClipboard([]byte(text))

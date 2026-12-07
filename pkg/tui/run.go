@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 
 	acp "github.com/gfx-labs/go-acp"
 	"github.com/gfx-labs/wist/pkg/agent"
@@ -41,7 +40,7 @@ func DaemonArgs(socket string) []string {
 func Run(o Options, cfg config.Config) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	self, err := os.Executable()
+	self, err := selfExecutable()
 	if err != nil {
 		return err
 	}
@@ -55,6 +54,7 @@ func Run(o Options, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
+	ui.ctx = ctx
 	ui.conn = startConn(ctx, conn, ui)
 	ui.reload = func(sid acp.SessionId) {
 		go func() {

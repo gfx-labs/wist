@@ -14,7 +14,7 @@ func TestPastedImagePath(t *testing.T) {
 	if err := os.WriteFile(img, tinyPNG, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, in := range []string{img, "file://" + img, "'" + img + "'", filepath.Join(dir, `my\ shot.png`), "my shot.png"} {
+	for _, in := range []string{img, "file://" + img, "file://" + filepath.Join(dir, "my%20shot.png"), "'" + img + "'", filepath.Join(dir, `my\ shot.png`), "my shot.png"} {
 		if got := pastedImagePath(in, dir); got != img {
 			t.Errorf("pastedImagePath(%q) = %q, want %q", in, got, img)
 		}

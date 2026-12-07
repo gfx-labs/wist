@@ -29,7 +29,7 @@ func DecodeScaled(data []byte, maxW, maxH int) (*image.RGBA, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Width*cfg.Height > maxDecodePixels {
+	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxDecodePixels {
 		return nil, fmt.Errorf("image too large to preview (%dx%d)", cfg.Width, cfg.Height)
 	}
 	src, _, err := image.Decode(bytes.NewReader(data))
@@ -148,7 +148,7 @@ const placeholderRune = 0x10EEEE
 // col: U+10EEEE followed by the row and column diacritics.
 func PlaceholderCell(row, col int) []rune {
 	n := len(kittyDiacritics)
-	return []rune{placeholderRune, kittyDiacritics[min(row, n-1)], kittyDiacritics[min(col, n-1)]}
+	return []rune{placeholderRune, kittyDiacritics[min(max(row, 0), n-1)], kittyDiacritics[min(max(col, 0), n-1)]}
 }
 
 // IDColor is the 24-bit foreground that names image id for placeholders.
@@ -259,12 +259,13 @@ func HalfBlocks(img *image.RGBA, cols, rows int) [][]HalfCell {
 	if w != b.Dx() || h != b.Dy() {
 		small = scaleBox(img, w, h)
 	}
+	sb := small.Bounds()
 	out := make([][]HalfCell, (h+1)/2)
 	px := func(x, y int) color.RGBA {
 		if y >= h {
 			return color.RGBA{}
 		}
-		i := small.PixOffset(x, y)
+		i := small.PixOffset(sb.Min.X+x, sb.Min.Y+y)
 		p := small.Pix[i : i+4]
 		return color.RGBA{p[0], p[1], p[2], p[3]}
 	}

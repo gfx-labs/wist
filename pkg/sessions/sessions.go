@@ -6,8 +6,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
-	"time"
 
 	acp "github.com/gfx-labs/go-acp"
 	"github.com/gfx-labs/wist/pkg/agent"
@@ -131,17 +129,7 @@ func List(ctx context.Context, o Options) ([]Session, error) {
 // newestFirst orders sessions by update time and leaves the ones without a
 // time last.
 func newestFirst(a, b Session) int {
-	at, aerr := time.Parse(time.RFC3339, a.UpdatedAt)
-	bt, berr := time.Parse(time.RFC3339, b.UpdatedAt)
-	switch {
-	case aerr != nil && berr != nil:
-		return strings.Compare(a.UpdatedAt, b.UpdatedAt)
-	case aerr != nil:
-		return 1
-	case berr != nil:
-		return -1
-	}
-	return bt.Compare(at)
+	return CompareUpdatedAt(&a.UpdatedAt, &b.UpdatedAt)
 }
 
 func deref(s *string) string {
@@ -153,50 +141,6 @@ func deref(s *string) string {
 
 // client answers the agent. Listing only reads, so nothing is advertised
 // and a conforming agent asks for nothing else.
-type client struct{}
-
-var _ acp.Client = client{}
-
-func (client) SessionUpdate(context.Context, acp.SessionNotification) error { return nil }
-
-func (client) RequestPermission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
-	return acp.RequestPermissionResponse{}, acp.NewMethodNotFound(acp.ClientMethodSessionRequestPermission)
-}
-
-// Elicitation, files and terminals are not advertised.
-
-func (client) CompleteElicitation(context.Context, acp.CompleteElicitationNotification) error {
-	return nil
-}
-
-func (client) CreateElicitation(context.Context, acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
-	return acp.CreateElicitationResponse{}, acp.NewMethodNotFound(acp.ClientMethodElicitationCreate)
-}
-
-func (client) ReadTextFile(context.Context, acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
-	return acp.ReadTextFileResponse{}, acp.NewMethodNotFound(acp.ClientMethodFsReadTextFile)
-}
-
-func (client) WriteTextFile(context.Context, acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
-	return acp.WriteTextFileResponse{}, acp.NewMethodNotFound(acp.ClientMethodFsWriteTextFile)
-}
-
-func (client) CreateTerminal(context.Context, acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
-	return acp.CreateTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalCreate)
-}
-
-func (client) KillTerminal(context.Context, acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
-	return acp.KillTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalKill)
-}
-
-func (client) TerminalOutput(context.Context, acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
-	return acp.TerminalOutputResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalOutput)
-}
-
-func (client) ReleaseTerminal(context.Context, acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
-	return acp.ReleaseTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalRelease)
-}
-
-func (client) WaitForTerminalExit(context.Context, acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
-	return acp.WaitForTerminalExitResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalWaitForExit)
+type client struct {
+	agent.NopClient
 }

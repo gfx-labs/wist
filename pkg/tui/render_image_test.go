@@ -21,18 +21,16 @@ func TestRuneFallbacks(t *testing.T) {
 }
 
 func TestImageStoreEviction(t *testing.T) {
-	old := imgs
-	defer func() { imgs = old }()
-	imgs = imageStore{}
+	var s imageStore
 	for i := 0; i < maxStoredImages+2; i++ {
-		imgs.add("x", "image/png", make([]byte, 10))
+		s.add("x", "image/png", make([]byte, 10))
 	}
-	if len(imgs.list) != maxStoredImages || imgs.list[0].num != 3 || imgs.byNum(1) != -1 {
-		t.Errorf("eviction: %d first #%d", len(imgs.list), imgs.list[0].num)
+	if len(s.list) != maxStoredImages || s.list[0].num != 3 || s.byNum(1) != -1 {
+		t.Errorf("eviction: %d first #%d", len(s.list), s.list[0].num)
 	}
-	imgs.add("big", "image/png", make([]byte, maxStoredImageBytes))
-	if len(imgs.list) != 1 || imgs.list[0].name != "big" {
-		t.Errorf("byte cap: %d", len(imgs.list))
+	s.add("big", "image/png", make([]byte, maxStoredImageBytes))
+	if len(s.list) != 1 || s.list[0].name != "big" {
+		t.Errorf("byte cap: %d", len(s.list))
 	}
 	if n := imageNumIn(render.Line{{Text: " 🖼 #12 image/png", St: render.StBase}}); n != 12 {
 		t.Errorf("imageNumIn %d", n)

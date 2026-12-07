@@ -169,6 +169,11 @@ func TestLatestSession(t *testing.T) {
 	if got != "new" {
 		t.Errorf("LatestSession = %q", got)
 	}
+	// Mixed timezone offsets: 2026-03-01T01:00:00-08:00 == 09:00Z > 05:00Z.
+	tz := LatestSession([]acp.SessionInfo{s("utc", "2026-03-01T05:00:00Z"), s("pst", "2026-03-01T01:00:00-08:00")})
+	if tz != "pst" {
+		t.Errorf("LatestSession mixed tz = %q, want pst", tz)
+	}
 	if LatestSession(nil) != "" {
 		t.Error("empty list")
 	}

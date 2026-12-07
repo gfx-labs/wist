@@ -167,6 +167,10 @@ func parse(b []byte) (Config, error) {
 		if k == "theme" && v.Kind == yaml.MappingNode {
 			for j := 0; j+1 < len(v.Content); j += 2 {
 				tk, tv := v.Content[j].Value, v.Content[j+1]
+				if tv.Kind != yaml.ScalarNode {
+					warn(tv, "theme.%s must be a string", tk)
+					continue
+				}
 				if tk == "preset" || tk == "name" {
 					c.Theme = tv.Value
 				} else {
@@ -183,7 +187,8 @@ func parse(b []byte) (Config, error) {
 			for j := 0; j+1 < len(v.Content); j += 2 {
 				vals, err := strs(v.Content[j+1])
 				if err != nil {
-					return c, err
+					warn(v.Content[j+1], "keys.%s: %v", v.Content[j].Value, err)
+					continue
 				}
 				c.Keys[v.Content[j].Value] = vals
 			}
@@ -191,7 +196,8 @@ func parse(b []byte) (Config, error) {
 		}
 		vals, err := strs(v)
 		if err != nil {
-			return c, err
+			warn(v, "%s: %v", k, err)
+			continue
 		}
 		one := strings.Join(vals, " ")
 		switch k {
@@ -258,6 +264,10 @@ func parseProfile(name string, n *yaml.Node, warn func(*yaml.Node, string, ...an
 				p.Command = append(p.Command, arg.Value)
 			}
 		case "towa_socket":
+			if v.Kind != yaml.ScalarNode {
+				warn(v, "profile %q: towa_socket must be a string", name)
+				return p, false
+			}
 			p.TowaSocket = v.Value
 		case "options":
 			if v.Kind != yaml.MappingNode {
@@ -287,5 +297,3 @@ func parseProfile(name string, n *yaml.Node, warn func(*yaml.Node, string, ...an
 	}
 	return p, true
 }
-
-// --- themes -------------------------------------------------------------

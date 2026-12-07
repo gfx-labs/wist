@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/gfx-labs/wist/pkg/daemon"
 	"github.com/gfx-labs/wist/pkg/editor"
 	"github.com/gfx-labs/wist/pkg/render"
+	"github.com/gfx-labs/wist/pkg/sessions"
 )
 
 // UI owns all state. Only the loop goroutine touches it; other goroutines
@@ -86,13 +88,14 @@ type UI struct {
 	statsSummary string
 
 	// input
-	ed       editor.Editor
-	pasting  bool
-	pasteBuf strings.Builder // a paste, inserted when it ends
-	images   []attachment    // images sent with the next prompt
-	imagesOK bool            // the agent takes image prompts
-	comp     *completion
-	files    []string
+	ed           editor.Editor
+	pasting      bool
+	pasteBuf     strings.Builder // a paste, inserted when it ends
+	images       []attachment    // images sent with the next prompt
+	imagesOK     bool            // the agent takes image prompts
+	comp         *completion
+	files        []string
+	filesLoading bool
 
 	// overlays
 	picker  *picker
@@ -106,7 +109,12 @@ type UI struct {
 	planHidden   bool
 	toolOutput   toolOutputMode
 
-	// terminal
+	// rendering and terminal state (owned by this UI instance)
+	rs       renderState
+	imgs     imageStore
+	gfx      gfxState
+	term     termCapState
+	branch   branchCacheState
 	focused  bool
 	tick     *time.Ticker
 	clipWant string // "text" or "image" while an OSC 52 read is pending
@@ -139,6 +147,12 @@ func newUI(o Options, cfg config.Config) (*UI, error) {
 		focused:      true,
 		pendingTitle: o.Title,
 	}
+	u.imgs.onEvict = func(im *storedImage) { u.gfx.forget(im) }
+	u.imgs.onAdd = func() {
+		if u.rs.panel.mode != "tool" {
+			u.rs.panel.mode = "image"
+		}
+	}
 	u.ed.SetVim(cfg.InputMode == "vim")
 	if m, ok := parseToolOutput(cfg.ToolOutput); ok {
 		u.toolOutput = m
@@ -158,10 +172,20 @@ func newUI(o Options, cfg config.Config) (*UI, error) {
 	return u, nil
 }
 
-func (u *UI) post(f func(*UI)) { u.funcs <- f }
+func (u *UI) post(f func(*UI)) {
+	if u.ctx == nil {
+		u.funcs <- f
+		return
+	}
+	select {
+	case u.funcs <- f:
+	case <-u.ctx.Done():
+	}
+}
 
 func (u *UI) loop() error {
 	defer u.sc.Fini()
+	defer u.gfx.cleanup()
 	events := make(chan tcell.Event, 256)
 	stop := make(chan struct{})
 	defer close(stop)
@@ -259,7 +283,9 @@ func (u *UI) notify(msg string) {
 // connect initializes the connection and opens resume, or a new session
 // when resume is empty. prompt is sent once the session exists.
 func (u *UI) connect(ctx context.Context, resume acp.SessionId, prompt string, aside bool) {
-	u.ctx = ctx
+	if u.ctx == nil {
+		u.ctx = ctx
+	}
 	title := "wist"
 	init, err := u.conn.Initialize(ctx, acp.InitializeRequest{
 		Meta:            map[string]any{daemon.ProfileMeta: u.opts.Profile.Name},
@@ -355,10 +381,10 @@ func (u *UI) fetchOptionTemplate() {
 
 // createSession creates a session and sets the options picked before it
 // existed. It runs off the UI goroutine.
-func (u *UI) createSession(pending []acp.SetSessionConfigOptionRequest) (acp.NewSessionResponse, error) {
-	resp, err := u.conn.NewSession(u.ctx, acp.NewSessionRequest{Cwd: u.opts.Cwd, McpServers: []acp.McpServer{}})
+func (u *UI) createSession(cwd string, init acp.InitializeResponse, pending []acp.SetSessionConfigOptionRequest) (acp.NewSessionResponse, error) {
+	resp, err := u.conn.NewSession(u.ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
 	if err != nil {
-		return resp, fmt.Errorf("new session: %w", agent.AuthError(err, u.init))
+		return resp, fmt.Errorf("new session: %w", agent.AuthError(err, init))
 	}
 	for _, req := range pending {
 		var id acp.SessionConfigId
@@ -379,9 +405,20 @@ func (u *UI) createSession(pending []acp.SetSessionConfigOptionRequest) (acp.New
 
 // newSession and loadSession run off the UI goroutine.
 func (u *UI) newSession() {
-	done := make(chan []acp.SetSessionConfigOptionRequest)
-	u.post(func(u *UI) { done <- u.takePendingOptions() })
-	resp, err := u.createSession(<-done)
+	type snap struct {
+		cwd     string
+		init    acp.InitializeResponse
+		pending []acp.SetSessionConfigOptionRequest
+	}
+	done := make(chan snap, 1)
+	u.post(func(u *UI) { done <- snap{u.opts.Cwd, u.init, u.takePendingOptions()} })
+	var s snap
+	select {
+	case s = <-done:
+	case <-u.ctx.Done():
+		return
+	}
+	resp, err := u.createSession(s.cwd, s.init, s.pending)
 	u.post(func(u *UI) {
 		if resp.SessionId != "" {
 			u.adoptSession(resp)
@@ -415,14 +452,18 @@ func (u *UI) adoptSession(resp acp.NewSessionResponse) {
 func (u *UI) loadSession(id acp.SessionId) bool {
 	// Updates replayed during load arrive before the response, so the
 	// transcript is reset first.
-	done := make(chan struct{})
-	u.post(func(u *UI) { u.resetSession(id); close(done) })
+	done := make(chan string, 1)
+	u.post(func(u *UI) {
+		u.resetSession(id)
+		done <- u.opts.Cwd
+	})
+	var cwd string
 	select {
-	case <-done:
+	case cwd = <-done:
 	case <-u.ctx.Done():
 		return false
 	}
-	resp, err := u.conn.LoadSession(u.ctx, acp.LoadSessionRequest{SessionId: id, Cwd: u.opts.Cwd, McpServers: []acp.McpServer{}})
+	resp, err := u.conn.LoadSession(u.ctx, acp.LoadSessionRequest{SessionId: id, Cwd: cwd, McpServers: []acp.McpServer{}})
 	u.post(func(u *UI) {
 		if err != nil {
 			u.errorf("load session %s: %v", id, agent.AuthError(err, u.init))
@@ -452,7 +493,13 @@ func (u *UI) resetSession(id acp.SessionId) {
 	u.ctxUsed, u.ctxSize, u.cost, u.turnUsage = 0, 0, nil, nil
 	u.scroll = 0
 	u.editStats, u.statsSummary = editStats{}, ""
-	u.sc.SetTitle("wist")
+	u.files = nil
+	u.gfx.cleanup()
+	u.imgs.reset()
+	u.rs.resetSession()
+	if u.sc != nil {
+		u.sc.SetTitle("wist")
+	}
 }
 
 // --- transcript ---------------------------------------------------------
@@ -481,7 +528,7 @@ func (u *UI) lastOf(kind blockKind) *block {
 
 // appendText streams a chunk into the trailing block of kind, or starts one.
 func (u *UI) appendText(kind blockKind, c acp.ContentBlock) {
-	text := contentText(c)
+	text := contentText(c, &u.imgs)
 	if text == "" {
 		return
 	}
@@ -604,6 +651,10 @@ func (u *UI) finishTool(b *block) {
 	if b.status == acp.ToolCallStatusCompleted {
 		u.editStats.record(b.toolID, b.content)
 		u.statsSummary = u.editStats.summary()
+		switch b.toolKind {
+		case acp.ToolKindEdit, acp.ToolKindDelete, acp.ToolKindMove, acp.ToolKindExecute:
+			u.files = nil // refresh @ file completion after filesystem changes
+		}
 	}
 }
 
@@ -665,8 +716,9 @@ func (u *UI) newSessionTurn(text, shown string) {
 	u.lastStop = ""
 	prompt := u.promptBlocks(text)
 	pending := u.takePendingOptions()
+	cwd, init := u.opts.Cwd, u.init
 	go func() {
-		resp, err := u.createSession(pending)
+		resp, err := u.createSession(cwd, init, pending)
 		u.post(func(u *UI) {
 			if resp.SessionId != "" {
 				u.adoptSession(resp)
@@ -713,7 +765,7 @@ func (u *UI) promptBlocks(text string) []acp.ContentBlock {
 		}
 		if st, err := os.Stat(abs); err == nil && !st.IsDir() {
 			seen[abs] = true
-			blocks = append(blocks, acp.ContentBlock{ResourceLink: &acp.ContentBlockResourceLink{Name: p, Uri: "file://" + abs}})
+			blocks = append(blocks, acp.ContentBlock{ResourceLink: &acp.ContentBlockResourceLink{Name: p, Uri: (&url.URL{Scheme: "file", Path: abs}).String()}})
 		}
 	}
 	return blocks
@@ -794,7 +846,7 @@ func (u *UI) dropPermission(answer chan acp.RequestPermissionOutcome) {
 
 func (u *UI) answerPermission(i int) {
 	p := u.perms[0]
-	if i < 0 {
+	if i < 0 || i >= len(p.req.Options) {
 		p.answer <- acp.NewRequestPermissionOutcomeCancelled()
 	} else {
 		p.answer <- acp.NewRequestPermissionOutcomeSelected(p.req.Options[i].OptionId)
@@ -998,14 +1050,14 @@ func (u *UI) pickSession() {
 	}
 	cwd := u.opts.Cwd
 	go func() {
-		resp, err := u.conn.ListSessions(u.ctx, acp.ListSessionsRequest{Cwd: &cwd})
+		all, err := sessions.ListAll(u.ctx, u.conn.ListSessions, acp.ListSessionsRequest{Cwd: &cwd})
 		switch {
 		case err != nil:
 			u.post(func(u *UI) { u.errorf("list sessions: %v", agent.AuthError(err, u.init)) })
-		case len(resp.Sessions) == 0:
+		case len(all) == 0:
 			u.post(func(u *UI) { u.notify("no stored sessions for " + cwd) })
 		default:
-			u.showSessions("resume session", resp.Sessions, false)
+			u.showSessions("resume session", all, false)
 		}
 	}()
 }
@@ -1018,8 +1070,8 @@ func (u *UI) showSessions(title string, list []acp.SessionInfo, withCwd bool) {
 	u.post(func(u *UI) {
 		var items []pickItem
 		byID := map[string]acp.SessionInfo{}
-		slices.SortFunc(list, func(a, b acp.SessionInfo) int {
-			return strings.Compare(deref(b.UpdatedAt), deref(a.UpdatedAt))
+		slices.SortStableFunc(list, func(a, b acp.SessionInfo) int {
+			return sessions.CompareUpdatedAt(a.UpdatedAt, b.UpdatedAt)
 		})
 		for _, s := range list {
 			byID[string(s.SessionId)] = s

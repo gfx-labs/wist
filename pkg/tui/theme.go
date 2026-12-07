@@ -32,7 +32,7 @@ func (u *UI) setTheme(name string) {
 		b.dirty()
 	}
 	u.sc.Sync()
-	renderSynced()
+	u.gfx.invalidate()
 	u.notify("theme → " + name)
 }
 

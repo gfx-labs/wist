@@ -2,6 +2,7 @@ package render
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
 )
@@ -36,7 +37,7 @@ type langSpec struct {
 	lineComment       []string
 	blockOpen         string
 	blockClose        string
-	blockStyle        tcell.Style
+	blockStyle        *tcell.Style
 	quotes            string
 	caseFold          bool
 	family            string
@@ -54,7 +55,7 @@ var langs = map[string]*langSpec{}
 
 func init() {
 	cBlock := func(s *langSpec) *langSpec {
-		s.lineComment, s.blockOpen, s.blockClose, s.blockStyle = []string{"//"}, "/*", "*/", stComment
+		s.lineComment, s.blockOpen, s.blockClose, s.blockStyle = []string{"//"}, "/*", "*/", &stComment
 		return s
 	}
 	goL := cBlock(&langSpec{family: "go", quotes: "\"'`",
@@ -77,7 +78,7 @@ func init() {
 		types:  set("char double float int long short signed unsigned void bool size_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t std string vector auto"),
 		consts: set("true false NULL nullptr"),
 	})
-	pyL := &langSpec{family: "python", quotes: "\"'", lineComment: []string{"#"}, blockOpen: `"""`, blockClose: `"""`, blockStyle: stString,
+	pyL := &langSpec{family: "python", quotes: "\"'", lineComment: []string{"#"}, blockOpen: `"""`, blockClose: `"""`, blockStyle: &stString,
 		kw:     set("and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case"),
 		types:  set("int float str bool list dict set tuple bytes object type self cls"),
 		consts: set("True False None"),
@@ -90,7 +91,7 @@ func init() {
 	jsonL := &langSpec{family: "json", quotes: "\"", consts: set("true false null")}
 	yamlL := &langSpec{family: "yaml", quotes: "\"'", lineComment: []string{"#"}, consts: set("true false null yes no on off ~")}
 	tomlL := &langSpec{family: "toml", quotes: "\"'", lineComment: []string{"#"}, consts: set("true false")}
-	sqlL := &langSpec{family: "sql", quotes: "'\"", lineComment: []string{"--"}, blockOpen: "/*", blockClose: "*/", blockStyle: stComment, caseFold: true,
+	sqlL := &langSpec{family: "sql", quotes: "'\"", lineComment: []string{"--"}, blockOpen: "/*", blockClose: "*/", blockStyle: &stComment, caseFold: true,
 		kw:     set("select from where and or not insert into values update set delete create table index view drop alter add column primary key foreign references join left right inner outer full on as group by order having limit offset union all distinct case when then else end is null in like between exists returning with begin commit rollback default unique constraint if"),
 		types:  set("int integer bigint smallint text varchar char boolean bool date timestamp timestamptz numeric decimal real float serial uuid jsonb json blob"),
 		consts: set("true false null"),
@@ -176,9 +177,9 @@ func highlightLine(src, lang string, state int) ([]Span, int) {
 	if state == 1 && s.blockClose != "" {
 		end := strings.Index(src, s.blockClose)
 		if end < 0 {
-			return []Span{{src, s.blockStyle}}, 1
+			return []Span{{src, *s.blockStyle}}, 1
 		}
-		add(src[:end+len(s.blockClose)], s.blockStyle)
+		add(src[:end+len(s.blockClose)], *s.blockStyle)
 		i = end + len(s.blockClose)
 	}
 	// Line-start constructs.
@@ -201,11 +202,11 @@ func highlightLine(src, lang string, state int) ([]Span, int) {
 		if s.blockOpen != "" && strings.HasPrefix(rest, s.blockOpen) {
 			end := strings.Index(rest[len(s.blockOpen):], s.blockClose)
 			if end < 0 {
-				add(rest, s.blockStyle)
+				add(rest, *s.blockStyle)
 				return out, 1
 			}
 			n := len(s.blockOpen) + end + len(s.blockClose)
-			add(rest[:n], s.blockStyle)
+			add(rest[:n], *s.blockStyle)
 			i += n
 			continue
 		}
@@ -376,12 +377,16 @@ func highlightHTML(src string, state int) ([]Span, int) {
 					out = append(out, Span{tag[j:k], stType})
 					j = k
 				default:
+					_, size := utf8.DecodeRuneInString(tag[j:])
+					if size <= 0 {
+						size = 1
+					}
 					st := StDim
 					if c == '>' || c == '/' {
 						st = stKeyword
 					}
-					out = append(out, Span{string(c), st})
-					j++
+					out = append(out, Span{tag[j : j+size], st})
+					j += size
 				}
 			}
 			i += end + 1

@@ -60,8 +60,12 @@ func (c *canvas) put(x, y int, r rune, cls uint8) {
 
 func (c *canvas) text(x, y int, s string, cls uint8) {
 	for _, r := range s {
+		w := max(1, uniseg.StringWidth(string(r)))
 		c.put(x, y, r, cls)
-		x += max(1, uniseg.StringWidth(string(r)))
+		for k := 1; k < w; k++ {
+			c.put(x+k, y, -1, cls)
+		}
+		x += w
 	}
 }
 
