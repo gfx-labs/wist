@@ -109,6 +109,9 @@ func (a *fakeAgent) NewSession(context.Context, acp.NewSessionRequest) (acp.NewS
 }
 
 func (a *fakeAgent) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
+	if os.Getenv("WIST_TEST_FAIL_LOAD") != "" {
+		return acp.LoadSessionResponse{}, fmt.Errorf("agent load failed")
+	}
 	a.mu.Lock()
 	log := a.logs[p.SessionId]
 	a.mu.Unlock()
@@ -845,4 +848,136 @@ func TestOptionsOverlaysCurrentProfile(t *testing.T) {
 	if got, ok := boolOptionValue(opts, "thinking"); !ok || got {
 		t.Fatalf("_wist/options invalid thinking = (%v, %v), want stored (false, true)", got, ok)
 	}
+}
+
+// TestDeleteSessionRemovesStoredData verifies DeleteSession cleans up the
+// daemon's SQLite sessions, events and FTS search index.
+func TestDeleteSessionRemovesStoredData(t *testing.T) {
+	dir := t.TempDir()
+	socket, stop := startDaemon(t, dir)
+	defer stop()
+	ctx := t.Context()
+
+	v := connectViewer(t, socket, true)
+	ns, err := v.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("secretneedle")}); err != nil {
+		t.Fatal(err)
+	}
+	<-v.asked
+	if _, err := v.conn.DeleteSession(ctx, acp.DeleteSessionRequest{SessionId: ns.SessionId}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := Request(ctx, socket, MethodSessions, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed struct {
+		Sessions []StoredSession `json:"sessions"`
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Sessions) != 0 {
+		t.Fatalf("deleted session still listed: %+v", listed.Sessions)
+	}
+	raw, err = Request(ctx, socket, MethodSearch, SearchRequest{Query: "secretneedle", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found struct {
+		Hits []Hit `json:"hits"`
+	}
+	if err := json.Unmarshal(raw, &found); err != nil {
+		t.Fatal(err)
+	}
+	if len(found.Hits) != 0 {
+		t.Fatalf("deleted session still searchable: %+v", found.Hits)
+	}
+}
+
+// TestFailedLoadPreservesStore verifies a failed LoadSession from the agent
+// does not wipe the daemon's stored transcript or search index.
+func TestFailedLoadPreservesStore(t *testing.T) {
+	dir := t.TempDir()
+	socket, stop := startDaemon(t, dir)
+	ctx := t.Context()
+
+	v := connectViewer(t, socket, true)
+	ns, err := v.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("keepme")}); err != nil {
+		t.Fatal(err)
+	}
+	<-v.asked
+	stop()
+
+	// Restart daemon on the same DB with an agent whose LoadSession fails.
+	t.Setenv("WIST_TEST_FAIL_LOAD", "1")
+	socket, stop = startDaemon(t, dir)
+	defer stop()
+	v2 := connectViewer(t, socket, true)
+	if _, err := v2.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: ns.SessionId, Cwd: dir, McpServers: []acp.McpServer{}}); err == nil {
+		t.Fatal("expected LoadSession to fail")
+	}
+	raw, err := Request(ctx, socket, MethodSearch, SearchRequest{Query: "keepme", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found struct {
+		Hits []Hit `json:"hits"`
+	}
+	if err := json.Unmarshal(raw, &found); err != nil {
+		t.Fatal(err)
+	}
+	if len(found.Hits) == 0 {
+		t.Fatal("stored search index was wiped by failed LoadSession")
+	}
+}
+
+// TestPermissionsAndSpecialDBPath checks socket/DB 0600 modes and URI-escaping
+// of special characters in database paths.
+func TestPermissionsAndSpecialDBPath(t *testing.T) {
+	dir := t.TempDir()
+	socket, stop := startDaemon(t, dir)
+	defer stop()
+
+	if st, err := os.Stat(socket); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("socket mode = %o, err = %v; want 0600", st.Mode().Perm(), err)
+	}
+	if st, err := os.Stat(filepath.Join(dir, "d.db")); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("db mode = %o, err = %v; want 0600", st.Mode().Perm(), err)
+	}
+	special := filepath.Join(dir, "a?b#c%20.db")
+	st, err := OpenStore(special)
+	if err != nil {
+		t.Fatalf("OpenStore(%q): %v", special, err)
+	}
+	_ = st.Close()
+	if info, err := os.Stat(special); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("special db not created with 0600: %v", err)
+	}
+}
+
+// TestConcurrentProfileStart exercises concurrent Initialize across profiles
+// under -race without serializing the whole daemon under d.mu.
+func TestConcurrentProfileStart(t *testing.T) {
+	dir := t.TempDir()
+	socket, stop := startDaemon(t, dir)
+	defer stop()
+
+	var wg sync.WaitGroup
+	for _, prof := range []string{"one", "two", "auto", "one", "two"} {
+		wg.Go(func() {
+			v := connectProfile(t, socket, prof, true)
+			if v.agent != prof {
+				t.Errorf("profile %q got agent %q", prof, v.agent)
+			}
+		})
+	}
+	wg.Wait()
 }

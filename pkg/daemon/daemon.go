@@ -45,7 +45,8 @@ type Daemon struct {
 	shutdown context.CancelFunc
 
 	mu       sync.Mutex
-	ups      map[string]*upstream // by profile name
+	ups      map[string]*upstream   // by profile name
+	profMu   map[string]*sync.Mutex // serializes start/reload per profile outside d.mu
 	sessions map[acp.SessionId]*session
 	watchers map[*viewer]struct{}
 }
@@ -73,12 +74,14 @@ type session struct {
 	busy    bool
 	viewers map[*viewer]struct{}
 	perms   map[*permission]struct{}
-	// quiet is set while the agent replays the session into the store;
-	// attached viewers already have that transcript.
-	quiet bool
-	text  textIndex
-	turn  sync.Mutex // orders prompts
-	load  sync.Mutex // orders loads
+	// quiet is set while the agent replays the session into replay;
+	// attached viewers already have that transcript, and the store is
+	// replaced atomically once LoadSession succeeds.
+	quiet  bool
+	replay []acp.SessionUpdate
+	text   textIndex
+	turn   sync.Mutex // orders prompts
+	load   sync.Mutex // orders loads
 }
 
 // Run listens on o.Socket and serves viewers until ctx ends. It fails when
@@ -99,6 +102,11 @@ func Run(ctx context.Context, o Options) error {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fmt.Errorf("another wist daemon is serving %s", o.Socket)
 	}
+	store, err := OpenStore(o.DB)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
 	if err := os.Remove(o.Socket); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -106,19 +114,31 @@ func Run(ctx context.Context, o Options) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = os.Remove(o.Socket) }()
-	store, err := OpenStore(o.DB)
-	if err != nil {
+	if err := os.Chmod(o.Socket, 0o600); err != nil {
 		_ = ln.Close()
+		_ = os.Remove(o.Socket)
 		return err
 	}
-	defer func() { _ = store.Close() }()
+	defer func() { _ = os.Remove(o.Socket) }()
 	ctx, shutdown := context.WithCancel(ctx)
 	defer shutdown()
-	d := &Daemon{opts: o, store: store, log: log, ctx: ctx, shutdown: shutdown, sessions: map[acp.SessionId]*session{}, watchers: map[*viewer]struct{}{}, ups: map[string]*upstream{}}
+	d := &Daemon{
+		opts:     o,
+		store:    store,
+		log:      log,
+		ctx:      ctx,
+		shutdown: shutdown,
+		sessions: map[acp.SessionId]*session{},
+		watchers: map[*viewer]struct{}{},
+		ups:      map[string]*upstream{},
+		profMu:   map[string]*sync.Mutex{},
+	}
 	go func() {
 		<-ctx.Done()
 		_ = ln.Close()
+		// Tear down upstreams before wg.Wait so detached towa_socket prompts
+		// unblock instead of stalling shutdown.
+		d.stopAllUpstreams()
 	}()
 	log.Info("listening", "socket", o.Socket)
 	var wg sync.WaitGroup
@@ -130,6 +150,11 @@ func Run(ctx context.Context, o Options) error {
 		wg.Go(func() { d.serve(c) })
 	}
 	wg.Wait()
+	d.stopAllUpstreams()
+	return nil
+}
+
+func (d *Daemon) stopAllUpstreams() {
 	d.mu.Lock()
 	ups := d.ups
 	d.ups = map[string]*upstream{}
@@ -137,7 +162,17 @@ func Run(ctx context.Context, o Options) error {
 	for _, up := range ups {
 		up.stop()
 	}
-	return nil
+}
+
+func (d *Daemon) profileLock(name string) *sync.Mutex {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	m := d.profMu[name]
+	if m == nil {
+		m = &sync.Mutex{}
+		d.profMu[name] = m
+	}
+	return m
 }
 
 // resolve returns the profile named name, or the default profile.
@@ -161,22 +196,43 @@ func (d *Daemon) currentProfile(up *upstream) agent.Profile {
 }
 
 // agent returns the running agent of the profile, starting it when there
-// is none.
+// is none. Startup is serialized per profile so d.mu is never held across
+// subprocess launch or Initialize RPCs.
 func (d *Daemon) agent(profile string) (*upstream, error) {
 	p, err := d.resolve(profile)
 	if err != nil {
 		return nil, err
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if up := d.ups[p.Name]; up != nil {
+		d.mu.Unlock()
 		return up, nil
 	}
+	d.mu.Unlock()
+
+	pm := d.profileLock(p.Name)
+	pm.Lock()
+	defer pm.Unlock()
+
+	d.mu.Lock()
+	if up := d.ups[p.Name]; up != nil {
+		d.mu.Unlock()
+		return up, nil
+	}
+	d.mu.Unlock()
+
 	up, err := d.start(p)
 	if err != nil {
 		return nil, err
 	}
+	d.mu.Lock()
+	if d.ctx.Err() != nil {
+		d.mu.Unlock()
+		up.stop()
+		return nil, d.ctx.Err()
+	}
 	d.ups[p.Name] = up
+	d.mu.Unlock()
 	return up, nil
 }
 
@@ -232,22 +288,36 @@ func (d *Daemon) reload(profile string) error {
 	if err != nil {
 		return err
 	}
-	profile = p.Name
+	pm := d.profileLock(p.Name)
+	pm.Lock()
+	defer pm.Unlock()
+
 	d.mu.Lock()
 	for _, s := range d.sessions {
-		if s.busy && s.profile == profile {
+		if s.busy && s.profile == p.Name {
 			d.mu.Unlock()
 			return fmt.Errorf("a turn is running in session %s", s.id)
 		}
 	}
-	old := d.ups[profile]
-	delete(d.ups, profile)
+	old := d.ups[p.Name]
+	delete(d.ups, p.Name)
 	d.mu.Unlock()
 	if old != nil {
 		old.stop()
 	}
-	_, err = d.agent(profile)
-	return err
+	up, err := d.start(p)
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	if d.ctx.Err() != nil {
+		d.mu.Unlock()
+		up.stop()
+		return d.ctx.Err()
+	}
+	d.ups[p.Name] = up
+	d.mu.Unlock()
+	return nil
 }
 
 // sessionLocked returns the session, creating it. d.mu must be held.
@@ -348,7 +418,7 @@ func (d *Daemon) index(id acp.SessionId, m message) {
 // serve speaks ACP to one viewer until it disconnects.
 func (d *Daemon) serve(c net.Conn) {
 	defer func() { _ = c.Close() }()
-	v := &viewer{d: d, sessions: map[acp.SessionId]*session{}}
+	v := &viewer{d: d, raw: c, sessions: map[acp.SessionId]*session{}}
 	v.conn = acp.NewAgentSideConnection(v, c, c, d.log)
 	for method, h := range map[string]acp.MethodHandler{
 		MethodSessions: v.listStored,
@@ -410,6 +480,10 @@ func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 	defer d.mu.Unlock()
 	s := d.sessionLocked(n.SessionId, "")
 	s.profile = c.up.profile.Name
+	if s.quiet {
+		s.replay = append(s.replay, n.Update)
+		return nil
+	}
 	d.recordLocked(s, n.Update)
 	d.broadcastLocked(s, nil, n.Update)
 	if n.Update.SessionInfoUpdate != nil {

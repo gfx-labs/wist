@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,10 +46,25 @@ type Store struct {
 
 // OpenStore opens (creating if needed) the database at path.
 func OpenStore(path string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	abs, err := filepath.Abs(path)
+	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)")
+	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
+		return nil, err
+	}
+	// Pre-create with 0600 so the SQLite file is never world-readable even
+	// briefly if its parent directory already existed with looser permissions.
+	if f, err := os.OpenFile(abs, os.O_CREATE|os.O_RDWR, 0o600); err == nil {
+		_ = f.Close()
+	}
+	_ = os.Chmod(abs, 0o600)
+	dsn := (&url.URL{
+		Scheme:   "file",
+		Path:     abs,
+		RawQuery: "_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)",
+	}).String()
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -65,6 +81,7 @@ func OpenStore(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
+	_ = os.Chmod(abs, 0o600)
 	return &Store{db: db}, nil
 }
 
@@ -186,6 +203,75 @@ func (s *Store) Reset(ctx context.Context, id acp.SessionId) error {
 	return tx.Commit()
 }
 
+// Replace atomically replaces a session's stored updates and search index
+// with a completed replay from the agent.
+func (s *Store) Replace(ctx context.Context, id acp.SessionId, updates []acp.SessionUpdate, msgs []message) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM events WHERE session = ?`, string(id)); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE session = ?`, string(id)); err != nil {
+		return err
+	}
+	var lastTitle *string
+	for i, u := range updates {
+		body, err := json.Marshal(u)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO events (session, seq, body) VALUES (?, ?, ?)`, string(id), i+1, body); err != nil {
+			return err
+		}
+		if info := u.SessionInfoUpdate; info != nil && info.Title != nil {
+			lastTitle = info.Title
+		}
+	}
+	for _, m := range msgs {
+		if strings.TrimSpace(m.text) == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO messages (session, kind, text) VALUES (?, ?, ?)`, string(id), m.kind, m.text); err != nil {
+			return err
+		}
+	}
+	if lastTitle != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?`, *lastTitle, time.Now().UnixMilli(), string(id)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// Delete removes a session, its stored updates and its search index entries.
+func (s *Store) Delete(ctx context.Context, id acp.SessionId) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM events WHERE session = ?`, string(id)); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE session = ?`, string(id)); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, string(id)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SetTitle updates a stored session's title and timestamp.
+func (s *Store) SetTitle(ctx context.Context, id acp.SessionId, title string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?`,
+		title, time.Now().UnixMilli(), string(id))
+	return err
+}
+
 // Append stores one update at the end of a session's stream.
 func (s *Store) Append(ctx context.Context, id acp.SessionId, u acp.SessionUpdate) error {
 	body, err := json.Marshal(u)
@@ -214,25 +300,42 @@ func (s *Store) Index(ctx context.Context, id acp.SessionId, kind, text string) 
 	return err
 }
 
-// Replay calls f with each stored update of a session in order.
-func (s *Store) Replay(ctx context.Context, id acp.SessionId, f func(acp.SessionUpdate)) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT body FROM events WHERE session = ? ORDER BY seq`, string(id))
+// Events returns stored updates of a session with seq > afterSeq in order,
+// along with the highest seq seen (or afterSeq when none matched).
+func (s *Store) Events(ctx context.Context, id acp.SessionId, afterSeq int64) ([]acp.SessionUpdate, int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT seq, body FROM events WHERE session = ? AND seq > ? ORDER BY seq`, string(id), afterSeq)
 	if err != nil {
-		return err
+		return nil, afterSeq, err
 	}
 	defer func() { _ = rows.Close() }()
+	var out []acp.SessionUpdate
+	last := afterSeq
 	for rows.Next() {
+		var seq int64
 		var body []byte
-		if err := rows.Scan(&body); err != nil {
-			return err
+		if err := rows.Scan(&seq, &body); err != nil {
+			return nil, last, err
 		}
 		var u acp.SessionUpdate
 		if err := json.Unmarshal(body, &u); err != nil {
-			return fmt.Errorf("stored update of %s: %w", id, err)
+			return nil, last, fmt.Errorf("stored update of %s: %w", id, err)
 		}
+		out = append(out, u)
+		last = seq
+	}
+	return out, last, rows.Err()
+}
+
+// Replay calls f with each stored update of a session in order.
+func (s *Store) Replay(ctx context.Context, id acp.SessionId, f func(acp.SessionUpdate)) error {
+	events, _, err := s.Events(ctx, id, 0)
+	if err != nil {
+		return err
+	}
+	for _, u := range events {
 		f(u)
 	}
-	return rows.Err()
+	return nil
 }
 
 // Hit is one search result.
