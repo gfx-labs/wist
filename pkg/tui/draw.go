@@ -231,7 +231,11 @@ func (u *UI) drawTranscript(top, bottom, w int) {
 		}
 		for _, c := range b.codes {
 			if b.kind == kindAgent {
-				u.rs.codes = append(u.rs.codes, codeEntry{line: len(all) + c.Line, ref: c})
+				u.rs.codes = append(u.rs.codes, codeEntry{
+					line:    len(all) + c.Line,
+					endLine: len(all) + c.EndLine,
+					ref:     c,
+				})
 			}
 		}
 		all = append(all, ls...)

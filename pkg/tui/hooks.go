@@ -103,7 +103,7 @@ func (u *UI) renderMouse(ev *tcell.EventMouse) bool {
 		return true
 	case btn == tcell.ButtonNone && u.rs.sel.dragging:
 		u.rs.sel.dragging = false
-		text := selectedText(u.rs.lines, u.rs.sel.a, u.rs.sel.b)
+		text := selectedTextWithCodes(u.rs.lines, u.rs.codes, u.rs.sel.a, u.rs.sel.b)
 		if u.rs.sel.a == u.rs.sel.b || strings.TrimSpace(text) == "" {
 			u.rs.sel = selection{}
 			return true

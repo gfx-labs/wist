@@ -1,6 +1,7 @@
 package render
 
 import (
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -11,7 +12,7 @@ import (
 // small spec; the tokenizer is shared and works line by line, carrying only
 // "inside a block comment/string" as state between lines.
 
-var stKeyword, stType, stFunc, stString, stNumber, stComment, stConst, stMeta, stKey, stOrangeNum tcell.Style
+var stKeyword, stType, stFunc, stString, stNumber, stComment, stConst, stMeta, stKey, stOrangeNum, stMath, stMathStruct tcell.Style
 
 func init() { refreshStyles() }
 
@@ -29,6 +30,8 @@ func refreshStyles() {
 	stConst = tcell.StyleDefault.Foreground(COrange)
 	stMeta = tcell.StyleDefault.Foreground(CUser)
 	stKey = tcell.StyleDefault.Foreground(CAccent)
+	stMath = tcell.StyleDefault.Foreground(CCyan)
+	stMathStruct = tcell.StyleDefault.Foreground(CDim)
 	mmStyles = [...]tcell.Style{0: StBase, mmEdge: StDim, mmBox: StAccent, mmText: StBase, mmLabel: StYellow, mmArrow: StAccent}
 }
 
@@ -120,6 +123,36 @@ func init() {
 var generic = &langSpec{family: "generic", quotes: "\"'`", lineComment: []string{"//"},
 	kw:     set("func fn def function class return if else for while let const var import from package use pub struct type interface match in"),
 	consts: set("true false nil null None True False"),
+}
+
+// HighlightLine colors one line of code, carrying block comment/string state
+// across lines.
+func HighlightLine(src, lang string, state int) ([]Span, int) {
+	return highlightLine(src, lang, state)
+}
+
+// LangForPath infers a syntax-highlighting language from a file path, or
+// returns "" when the extension is unrecognized.
+func LangForPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	base := strings.ToLower(filepath.Base(path))
+	switch base {
+	case "makefile", "gnumakefile", "dockerfile", "containerfile":
+		return "sh"
+	}
+	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(base)), ".")
+	if ext == "" {
+		return ""
+	}
+	if _, ok := langs[ext]; ok {
+		return ext
+	}
+	if ext == "diff" || ext == "patch" {
+		return ext
+	}
+	return ""
 }
 
 // highlight colors one line of code without cross-line state.

@@ -136,9 +136,9 @@ Permissions: when the agent asks (for example in `--ask` mode) and both stdin an
 
 ## features
 
-- streaming markdown: headings, lists, task lists, quotes, tables, inline styles, and fenced code with syntax highlighting
+- streaming markdown: headings, lists, task lists, nested quotes, footnotes, image links, aligned wrapped tables, inline styles, LaTeX/MathJax equations (inline `$...$`/`\(...\)` and copyable 2D display `$$...$$`/`\[...\]`/` ```math `), and fenced code with syntax highlighting
 - tool cards that show a status spinner, kind icon, duration and a collapsible output preview. `ctrl+o` expands the last card, `alt+e` expands all of them. `alt+o` or `/output hidden|preview|full` sets how much output cards show: `hidden` keeps only the head line (status, title, path, duration), for a compact transcript. `tool_output:` in the config sets the default, and `alt+i` still shows the last tool's full output in the side panel
-- edits shown as colored line diffs with context and +/- counts
+- edits shown as syntax-highlighted line diffs with line numbers, context and +/- counts
 - collapsed reasoning (`ctrl+t` shows it in full)
 - a plan panel: a sidebar on wide terminals, inline on narrow ones (`alt+p`)
 - a permission card with the diff or input, answered with `y` / `a` / `n`, the arrow keys or enter

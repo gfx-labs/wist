@@ -44,9 +44,10 @@ type viewGeom struct {
 }
 
 type codeEntry struct {
-	line int // index into rs.lines of the header
-	ref  render.CodeRef
-	num  int // hotkey number when visible, else 0
+	line    int // index into rs.lines of the header
+	endLine int // index into rs.lines of the last line (inclusive)
+	ref     render.CodeRef
+	num     int // hotkey number when visible, else 0
 }
 
 type pos struct{ line, col int }
@@ -100,8 +101,13 @@ func gutterCells(l render.Line) int {
 	if len(l) == 0 {
 		return 0
 	}
-	switch strings.TrimRight(l[0].Text, " ") {
+	t := strings.TrimRight(l[0].Text, " ")
+	switch t {
 	case "│", "┊", "▎", "  │":
+		return len(cells(render.Line{l[0]}))
+	}
+	// Nested blockquote gutters like "▎ ▎ ".
+	if strings.ContainsRune(t, '▎') && strings.Trim(t, "▎ ") == "" {
 		return len(cells(render.Line{l[0]}))
 	}
 	return 0
@@ -110,11 +116,33 @@ func gutterCells(l render.Line) int {
 // selectedText returns the text between a and b (cell positions, b
 // exclusive on its line), trailing spaces trimmed per line.
 func selectedText(lines []render.Line, a, b pos) string {
+	return selectedTextWithCodes(lines, nil, a, b)
+}
+
+// selectedTextWithCodes is selectedText that substitutes any selected display
+// math block with its raw LaTeX source instead of the rendered 2D Unicode art.
+func selectedTextWithCodes(lines []render.Line, codes []codeEntry, a, b pos) string {
 	if b.less(a) {
 		a, b = b, a
 	}
 	var sb strings.Builder
+	first := true
+	appendLine := func(s string) {
+		if !first {
+			sb.WriteByte('\n')
+		}
+		first = false
+		sb.WriteString(s)
+	}
 	for li := max(0, a.line); li <= b.line && li < len(lines); li++ {
+		if mc := mathBlockAt(codes, li); mc != nil {
+			appendLine("$$\n" + mc.ref.Text + "\n$$")
+			li = mc.endLine
+			if sb.Len() > maxCopyBytes {
+				break
+			}
+			continue
+		}
 		cs := cells(lines[li])
 		skip := gutterCells(lines[li])
 		from, to := skip, len(cs)
@@ -128,15 +156,22 @@ func selectedText(lines []render.Line, a, b pos) string {
 		for _, c := range cs[from:max(from, to)] {
 			lb.WriteString(c)
 		}
-		if li > a.line {
-			sb.WriteByte('\n')
-		}
-		sb.WriteString(strings.TrimRight(lb.String(), " "))
+		appendLine(strings.TrimRight(lb.String(), " "))
 		if sb.Len() > maxCopyBytes {
 			break
 		}
 	}
 	return sb.String()
+}
+
+func mathBlockAt(codes []codeEntry, li int) *codeEntry {
+	for i := range codes {
+		c := &codes[i]
+		if c.ref.Closed && strings.EqualFold(c.ref.Lang, "math") && c.endLine >= c.line && li >= c.line && li <= c.endLine {
+			return c
+		}
+	}
+	return nil
 }
 
 // --- code blocks -----------------------------------------------------------

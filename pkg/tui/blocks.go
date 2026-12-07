@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -321,14 +322,17 @@ func contentText(c acp.ContentBlock, imgs *imageStore) string {
 	return ""
 }
 
-// diffLines renders an edit as a unified line diff with colored
+// diffLines renders an edit as a unified line diff with line numbers,
+// syntax highlighting (when the path matches a known language), and colored
 // backgrounds, like jcode's diff cards.
 func diffLines(d *acp.ToolCallContentDiff, width int) []render.Line {
 	old := ""
 	if d.OldText != nil {
 		old = render.Clean(*d.OldText)
 	}
-	ops := lineDiff(splitLines(old), splitLines(render.Clean(d.NewText)))
+	oldLines := splitLines(old)
+	newLines := splitLines(render.Clean(d.NewText))
+	ops := lineDiff(oldLines, newLines)
 	adds, dels := 0, 0
 	for _, o := range ops {
 		switch o.kind {
@@ -349,31 +353,94 @@ func diffLines(d *acp.ToolCallContentDiff, width int) []render.Line {
 			}
 		}
 	}
+	lang := render.LangForPath(d.Path)
+	useHL := lang != "" && len(ops) <= 10_000
+	numW := max(2, len(strconv.Itoa(max(len(oldLines), len(newLines), 1))))
+	oldLine, newLine := 0, 0
+	oldState, newState := 0, 0
 	skipped := false
 	for i, o := range ops {
+		var lineNo int
+		var hl []render.Span
+		switch o.kind {
+		case '+':
+			newLine++
+			lineNo = newLine
+			if useHL {
+				hl, newState = render.HighlightLine(o.text, lang, newState)
+			}
+		case '-':
+			oldLine++
+			lineNo = oldLine
+			if useHL {
+				hl, oldState = render.HighlightLine(o.text, lang, oldState)
+			}
+		default:
+			oldLine++
+			newLine++
+			lineNo = newLine
+			if useHL {
+				hl, oldState = render.HighlightLine(o.text, lang, oldState)
+				newState = oldState
+			}
+		}
 		if !keep[i] {
 			skipped = true
 			continue
 		}
 		if skipped {
-			out = append(out, render.Line{{Text: "  ⋯", St: render.StFaint}})
+			out = append(out, render.Line{{Text: strings.Repeat(" ", numW) + " ⋯", St: render.StFaint}})
 			skipped = false
 		}
-		var st tcell.Style
-		var sign string
+		gutter := fmt.Sprintf("%*d ", numW, lineNo)
+		var line render.Line
+		var bg tcell.Color
 		switch o.kind {
 		case '+':
-			st, sign = tcell.StyleDefault.Foreground(render.CGreen).Background(render.CAddBg), "+ "
+			bg = render.CAddBg
+			gst := tcell.StyleDefault.Foreground(render.CGreen).Background(bg)
+			line = append(line, render.Span{Text: gutter + "+ ", St: gst})
+			line = append(line, styleDiffSpans(hl, o.text, render.CGreen, bg)...)
 		case '-':
-			st, sign = tcell.StyleDefault.Foreground(render.CRed).Background(render.CDelBg), "- "
+			bg = render.CDelBg
+			gst := tcell.StyleDefault.Foreground(render.CRed).Background(bg)
+			line = append(line, render.Span{Text: gutter + "- ", St: gst})
+			line = append(line, styleDiffSpans(hl, o.text, render.CRed, bg)...)
 		default:
-			st, sign = render.StDim, "  "
+			bg = tcell.ColorDefault
+			line = append(line, render.Span{Text: gutter + "  ", St: render.StFaint})
+			if len(hl) > 0 {
+				line = append(line, dimLine(render.Line(hl))...)
+			} else {
+				line = append(line, render.Span{Text: o.text, St: render.StDim})
+			}
 		}
-		text := render.Truncate(sign+o.text, width)
+		line = render.CutLine(line, width)
 		if o.kind != ' ' {
-			text += strings.Repeat(" ", max(0, width-uniseg.StringWidth(text)))
+			if pad := width - line.Width(); pad > 0 {
+				line = append(line, render.Span{Text: strings.Repeat(" ", pad), St: tcell.StyleDefault.Background(bg)})
+			}
 		}
-		out = append(out, render.Line{{Text: text, St: st}})
+		out = append(out, line)
+	}
+	return out
+}
+
+func styleDiffSpans(hl []render.Span, raw string, fallbackFg, bg tcell.Color) []render.Span {
+	if len(hl) == 0 {
+		return []render.Span{{Text: raw, St: tcell.StyleDefault.Foreground(fallbackFg).Background(bg)}}
+	}
+	out := make([]render.Span, len(hl))
+	for i, sp := range hl {
+		fg, _, _ := sp.St.Decompose()
+		st := sp.St.Background(bg)
+		// When the theme has no tinted diff background (e.g. "terminal"),
+		// tint plain identifiers with the add/del foreground so changes stay
+		// distinguishable.
+		if bg == tcell.ColorDefault && (fg == render.CText || fg == tcell.ColorDefault) {
+			st = st.Foreground(fallbackFg)
+		}
+		out[i] = render.Span{Text: sp.Text, St: st}
 	}
 	return out
 }
