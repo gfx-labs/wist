@@ -169,8 +169,19 @@ func TestMathMarkdownDisplayBlocksAndStreaming(t *testing.T) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
 	}
-	if len(codes) != 1 || codes[0].Lang != "math" || codes[0].Text != `\frac{\pi^2}{6}` {
-		t.Errorf("fenced math CodeRef should keep raw LaTeX, got %+v", codes)
+	if len(codes) != 3 {
+		t.Fatalf("expected 3 copyable display math CodeRefs, got %+v", codes)
+	}
+	wantTexts := []string{
+		`\frac{1}{2}`,
+		`\lim_{n \to \infty} \left(1 + \frac{1}{n}\right)^n = e`,
+		`\frac{\pi^2}{6}`,
+	}
+	for i, want := range wantTexts {
+		c := codes[i]
+		if c.Lang != "math" || !c.Closed || c.Text != want || c.EndLine <= c.Line {
+			t.Errorf("code[%d] = %+v, want closed math block with text %q", i, c, want)
+		}
 	}
 	for i, l := range lines {
 		if l.Width() > 60 {

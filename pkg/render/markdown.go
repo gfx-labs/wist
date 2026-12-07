@@ -49,14 +49,15 @@ var (
 	StCode   = tcell.StyleDefault.Foreground(COrange)
 )
 
-// CodeRef locates a fenced code block in a rendered message: the index of
-// its header line, its language and its source. Only closed blocks get a
-// copy button.
+// CodeRef locates a fenced code block or display math block in a rendered
+// message: the index of its header line, its last line, its language and its
+// raw source. Only closed blocks get a copy button.
 type CodeRef struct {
-	Line   int    // index of the header line
-	Lang   string // fence info string
-	Text   string // code without fences
-	Closed bool   // the closing fence has arrived
+	Line    int    // index of the header line
+	EndLine int    // index of the last rendered line (inclusive)
+	Lang    string // fence info string (or "math" for display math blocks)
+	Text    string // code or LaTeX without fences/delimiters
+	Closed  bool   // the closing fence/delimiter has arrived
 }
 
 // CopyLabel is the clickable copy button on a code block header.
@@ -99,9 +100,8 @@ func MarkdownDoc(md string, width int, base tcell.Style) ([]Line, []CodeRef) {
 	mathEnd := ""
 	var mathLines []string
 	mathStart := 0
-	mathIndent := Line{{"  ", base}}
 	var lists []listCtx
-	contIndent := -1 // indent of text continuing the last list item
+	contIndent := -1 // indent of text continuing the last list item or footnote
 	contPad := 0
 
 	codeBar := Line{{"│ ", StFaint}}
@@ -121,11 +121,23 @@ func MarkdownDoc(md string, width int, base tcell.Style) ([]Line, []CodeRef) {
 		return l
 	}
 	emitMath := func(src string) {
-		if eq := MathDisplay(src, max(width-2, 8)); eq != nil {
-			for _, d := range eq {
-				out = append(out, cutLine(append(append(Line{}, mathIndent...), d...), width))
-			}
+		eq := MathDisplay(src, max(width-codeBar.Width(), 8))
+		if eq == nil {
+			return
 		}
+		start := len(out)
+		out = append(out, header("math", true))
+		for _, d := range eq {
+			out = append(out, cutLine(append(append(Line{}, codeBar...), d...), width))
+		}
+		out = append(out, Line{{"╰─", StFaint}})
+		codes = append(codes, CodeRef{
+			Line:    start,
+			EndLine: len(out) - 1,
+			Lang:    "math",
+			Text:    src,
+			Closed:  true,
+		})
 	}
 	closeCode := func(closed bool) {
 		src := strings.Join(code, "\n")
@@ -148,7 +160,13 @@ func MarkdownDoc(md string, width int, base tcell.Style) ([]Line, []CodeRef) {
 			}
 			out = append(out, Line{{"╰─", StFaint}})
 		}
-		codes = append(codes, CodeRef{Line: codeStart, Lang: lang, Text: src, Closed: closed})
+		codes = append(codes, CodeRef{
+			Line:    codeStart,
+			EndLine: len(out) - 1,
+			Lang:    lang,
+			Text:    src,
+			Closed:  closed,
+		})
 		code = nil
 	}
 
@@ -195,7 +213,7 @@ func MarkdownDoc(md string, width int, base tcell.Style) ([]Line, []CodeRef) {
 			}
 			mathLines = append(mathLines, raw)
 			if trimmed != "" {
-				out = append(out, Wrap([]Span{{trimmed, StDim}}, width, mathIndent, mathIndent)...)
+				out = append(out, Wrap([]Span{{trimmed, StDim}}, width, codeBar, codeBar)...)
 			}
 			continue
 		}
@@ -212,9 +230,10 @@ func MarkdownDoc(md string, width int, base tcell.Style) ([]Line, []CodeRef) {
 				mathEnd = closeDelim
 				mathStart = len(out)
 				mathLines = nil
+				out = append(out, header("math", false))
 				if body := strings.TrimSpace(rest); body != "" {
 					mathLines = append(mathLines, body)
-					out = append(out, Wrap([]Span{{body, StDim}}, width, mathIndent, mathIndent)...)
+					out = append(out, Wrap([]Span{{body, StDim}}, width, codeBar, codeBar)...)
 				}
 				continue
 			}
@@ -259,19 +278,28 @@ func MarkdownDoc(md string, width int, base tcell.Style) ([]Line, []CodeRef) {
 			for j < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[j]), "|") {
 				j++
 			}
-			out = append(out, table(lines[i:j], width, base)...)
+			out = append(out, table(lines[i:j], width, base, refs)...)
 			i = j - 1
 			continue
 		}
 
-		if strings.HasPrefix(trimmed, ">") {
-			text := strings.TrimSpace(strings.TrimLeft(trimmed, "> "))
-			bar := Line{{"▎ ", StFaint}}
+		if depth, text := quoteDepth(trimmed); depth > 0 {
+			bar := Line{{strings.Repeat("▎ ", min(depth, 6)), StFaint}}
 			if text == "" {
 				out = append(out, bar)
 				continue
 			}
 			out = append(out, Wrap(inlineRefs(text, base.Italic(true).Foreground(CDim), refs), width, bar, bar)...)
+			continue
+		}
+
+		if label, body, ok := footnoteDef(trimmed); ok {
+			lists = nil
+			marker := "[^" + label + "]: "
+			first := Line{{marker, StAccent}}
+			next := Line{{strings.Repeat(" ", uniseg.StringWidth(marker)), base}}
+			contIndent, contPad = indent+1, next.Width()
+			out = append(out, Wrap(inlineRefs(body, base.Foreground(CDim), refs), width, first, next)...)
 			continue
 		}
 
@@ -336,6 +364,15 @@ func MarkdownDoc(md string, width int, base tcell.Style) ([]Line, []CodeRef) {
 	if inCode {
 		closeCode(false)
 	}
+	if inMath {
+		codes = append(codes, CodeRef{
+			Line:    mathStart,
+			EndLine: len(out) - 1,
+			Lang:    "math",
+			Text:    strings.Join(mathLines, "\n"),
+			Closed:  false,
+		})
+	}
 	for len(out) > 0 && len(out[len(out)-1]) == 0 {
 		out = out[:len(out)-1]
 	}
@@ -365,6 +402,9 @@ func setextLevel(s string) int {
 	}
 	return 0
 }
+
+// CutLine truncates a rendered line to w cells.
+func CutLine(l Line, w int) Line { return cutLine(l, w) }
 
 // cutLine truncates a rendered line to w cells.
 func cutLine(l Line, w int) Line {
@@ -550,7 +590,45 @@ func inline(s string, base tcell.Style) []Span {
 			emit()
 			italic = !italic
 			restyle()
+		case c == '!' && i+1 < len(s) && s[i+1] == '[':
+			close := strings.Index(s[i+1:], "](")
+			if close < 0 {
+				b.WriteByte(c)
+				continue
+			}
+			end := strings.IndexByte(s[i+1+close:], ')')
+			if end < 0 {
+				b.WriteByte(c)
+				continue
+			}
+			emit()
+			alt := strings.TrimSpace(s[i+2 : i+1+close])
+			if alt == "" {
+				alt = "image"
+			}
+			url := strings.TrimSpace(s[i+1+close+2 : i+1+close+end])
+			imgSt := StDim
+			if url != "" {
+				imgSt = linkStyle(StDim, url)
+			}
+			out = append(out, Span{"[🖼 " + alt + "]", imgSt})
+			if url != "" && url != alt {
+				out = append(out, Span{" (" + url + ")", StFaint})
+			}
+			i += 1 + close + end
 		case c == '[':
+			if i+2 < len(s) && s[i+1] == '^' {
+				if end := strings.IndexByte(s[i+2:], ']'); end > 0 {
+					label := s[i+2 : i+2+end]
+					after := i + 2 + end + 1
+					if !strings.ContainsAny(label, " \t[]") && (after >= len(s) || (s[after] != '(' && s[after] != ':')) {
+						emit()
+						out = append(out, Span{"[^" + label + "]", StAccent})
+						i = after - 1
+						continue
+					}
+				}
+			}
 			close := strings.Index(s[i:], "](")
 			if close < 0 {
 				b.WriteByte(c)
@@ -598,57 +676,229 @@ func emphasisEdge(s string, i int) bool {
 
 func isWord(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 
-func table(rows []string, width int, base tcell.Style) []Line {
-	var cells [][]string
-	for _, r := range rows {
-		r = strings.TrimSpace(r)
-		r = strings.TrimPrefix(r, "|")
-		r = strings.TrimSuffix(r, "|")
-		parts := strings.Split(r, "|")
-		for k := range parts {
-			parts[k] = strings.TrimSpace(parts[k])
+func quoteDepth(s string) (int, string) {
+	depth := 0
+	i := 0
+	for i < len(s) {
+		for i < len(s) && s[i] == ' ' {
+			i++
 		}
-		cells = append(cells, parts)
+		if i < len(s) && s[i] == '>' {
+			depth++
+			i++
+			if i < len(s) && s[i] == ' ' {
+				i++
+			}
+			continue
+		}
+		break
+	}
+	return depth, strings.TrimSpace(s[i:])
+}
+
+func footnoteDef(s string) (label, body string, ok bool) {
+	if !strings.HasPrefix(s, "[^") {
+		return "", "", false
+	}
+	end := strings.Index(s[2:], "]:")
+	if end <= 0 {
+		return "", "", false
+	}
+	label = s[2 : 2+end]
+	if strings.ContainsAny(label, " \t[]") {
+		return "", "", false
+	}
+	return label, strings.TrimSpace(s[2+end+2:]), true
+}
+
+func splitTableRow(r string) []string {
+	r = strings.TrimSpace(r)
+	r = strings.TrimPrefix(r, "|")
+	if strings.HasSuffix(r, "|") && !strings.HasSuffix(r, `\|`) {
+		r = strings.TrimSuffix(r, "|")
+	}
+	var parts []string
+	var b strings.Builder
+	for i := 0; i < len(r); i++ {
+		if r[i] == '\\' && i+1 < len(r) && r[i+1] == '|' {
+			b.WriteByte('|')
+			i++
+			continue
+		}
+		if r[i] == '|' {
+			parts = append(parts, strings.TrimSpace(b.String()))
+			b.Reset()
+			continue
+		}
+		b.WriteByte(r[i])
+	}
+	parts = append(parts, strings.TrimSpace(b.String()))
+	return parts
+}
+
+func isTableSep(r []string) bool {
+	if len(r) == 0 {
+		return false
+	}
+	hasDash := false
+	for _, c := range r {
+		if c == "" || strings.Trim(c, "-: ") != "" {
+			return false
+		}
+		if strings.ContainsRune(c, '-') {
+			hasDash = true
+		}
+	}
+	return hasDash
+}
+
+func parseTableAligns(r []string, cols int) []byte {
+	aligns := make([]byte, cols)
+	for k := range cols {
+		aligns[k] = 'l'
+		if k >= len(r) {
+			continue
+		}
+		c := strings.TrimSpace(r[k])
+		left := strings.HasPrefix(c, ":")
+		right := strings.HasSuffix(c, ":")
+		switch {
+		case left && right:
+			aligns[k] = 'c'
+		case right:
+			aligns[k] = 'r'
+		}
+	}
+	return aligns
+}
+
+// wrapCell wraps spans to at most w cells, handling narrow widths (<4) where
+// Wrap clamps to 4.
+func wrapCell(spans []Span, w int) []Line {
+	if w <= 0 {
+		return []Line{{}}
+	}
+	if Line(spans).Width() <= w {
+		return []Line{Line(spans)}
+	}
+	if w >= 4 {
+		return Wrap(spans, w, nil, nil)
+	}
+	var out []Line
+	var cur Line
+	curW := 0
+	for _, s := range spans {
+		state := -1
+		rest := s.Text
+		for rest != "" {
+			var g string
+			var gw int
+			g, rest, gw, state = uniseg.FirstGraphemeClusterInString(rest, state)
+			if gw == 0 {
+				continue
+			}
+			if curW+gw > w && curW > 0 {
+				out = append(out, trimRight(cur))
+				cur, curW = nil, 0
+			}
+			if gw > w {
+				continue
+			}
+			if n := len(cur); n > 0 && cur[n-1].St == s.St {
+				cur[n-1].Text += g
+			} else {
+				cur = append(cur, Span{g, s.St})
+			}
+			curW += gw
+		}
+	}
+	if len(cur) > 0 || len(out) == 0 {
+		out = append(out, trimRight(cur))
+	}
+	return out
+}
+
+func table(rows []string, width int, base tcell.Style, refs map[string]string) []Line {
+	cells := make([][]string, 0, len(rows))
+	for _, r := range rows {
+		cells = append(cells, splitTableRow(r))
 	}
 	cols := 0
 	for _, r := range cells {
 		cols = max(cols, len(r))
 	}
-	widths := make([]int, cols)
-	isSep := func(r []string) bool {
-		for _, c := range r {
-			if strings.Trim(c, "-: ") != "" {
-				return false
-			}
-		}
-		return true
+	if cols == 0 {
+		return nil
 	}
+	widths := make([]int, cols)
+	aligns := make([]byte, cols)
+	for k := range aligns {
+		aligns[k] = 'l'
+	}
+	hasAligns := false
 	for _, r := range cells {
-		if isSep(r) {
+		if isTableSep(r) {
+			if !hasAligns {
+				aligns = parseTableAligns(r, cols)
+				hasAligns = true
+			}
 			continue
 		}
 		for k, c := range r {
-			widths[k] = max(widths[k], uniseg.StringWidth(plain(c)))
+			widths[k] = max(widths[k], Line(inlineRefs(c, base, refs)).Width())
 		}
 	}
-	total := cols*3 + 1
-	for _, w := range widths {
-		total += w
+	for k := range widths {
+		if widths[k] == 0 {
+			widths[k] = 1
+		}
 	}
-	if total > width {
-		// Too wide to align: fall back to wrapped rows.
+
+	avail := width - (cols*3 + 1)
+	if avail < cols {
+		// Terminal is too narrow for even 1-cell bordered columns.
 		var out []Line
 		for _, r := range cells {
-			if isSep(r) {
+			if isTableSep(r) {
 				continue
 			}
-			out = append(out, Wrap(inline(strings.Join(r, " │ "), base), width, nil, nil)...)
+			out = append(out, Wrap(inlineRefs(strings.Join(r, " │ "), base, refs), width, nil, nil)...)
 		}
 		return out
 	}
+
+	sumW := 0
+	for _, w := range widths {
+		sumW += w
+	}
+	if sumW > avail {
+		minCol := max(1, min(5, avail/cols))
+		for sumW > avail {
+			widest := -1
+			for k, w := range widths {
+				if w > minCol && (widest < 0 || w > widths[widest]) {
+					widest = k
+				}
+			}
+			if widest < 0 {
+				// All columns are <= minCol; shrink the largest above 1.
+				for k, w := range widths {
+					if w > 1 && (widest < 0 || w > widths[widest]) {
+						widest = k
+					}
+				}
+			}
+			if widest < 0 {
+				break
+			}
+			widths[widest]--
+			sumW--
+		}
+	}
+
 	var out []Line
 	for ri, r := range cells {
-		if isSep(r) {
+		if isTableSep(r) {
 			var b strings.Builder
 			b.WriteString("├")
 			for k, w := range widths {
@@ -661,32 +911,44 @@ func table(rows []string, width int, base tcell.Style) []Line {
 			out = append(out, Line{{b.String(), StFaint}})
 			continue
 		}
-		l := Line{{"│", StFaint}}
-		for k := 0; k < cols; k++ {
+		st := base
+		if ri == 0 {
+			st = base.Bold(true)
+		}
+		wrapped := make([][]Line, cols)
+		rowHeight := 1
+		for k := range cols {
 			c := ""
 			if k < len(r) {
 				c = r[k]
 			}
-			st := base
-			if ri == 0 {
-				st = base.Bold(true)
-			}
-			l = append(l, Span{" ", base})
-			l = append(l, inline(c, st)...)
-			l = append(l, Span{strings.Repeat(" ", widths[k]-uniseg.StringWidth(plain(c))+1), base}, Span{"│", StFaint})
+			wrapped[k] = wrapCell(inlineRefs(c, st, refs), widths[k])
+			rowHeight = max(rowHeight, len(wrapped[k]))
 		}
-		out = append(out, l)
+		for sub := range rowHeight {
+			l := Line{{"│", StFaint}}
+			for k := range cols {
+				var cl Line
+				if sub < len(wrapped[k]) {
+					cl = wrapped[k][sub]
+				}
+				pad := max(0, widths[k]-cl.Width())
+				leftPad := 0
+				switch aligns[k] {
+				case 'r':
+					leftPad = pad
+				case 'c':
+					leftPad = pad / 2
+				}
+				rightPad := pad - leftPad
+				l = append(l, Span{strings.Repeat(" ", leftPad+1), base})
+				l = append(l, cl...)
+				l = append(l, Span{strings.Repeat(" ", rightPad+1), base}, Span{"│", StFaint})
+			}
+			out = append(out, l)
+		}
 	}
 	return out
-}
-
-// plain is the visible text of inline markdown.
-func plain(s string) string {
-	var b strings.Builder
-	for _, sp := range inline(s, tcell.StyleDefault) {
-		b.WriteString(sp.Text)
-	}
-	return b.String()
 }
 
 var (

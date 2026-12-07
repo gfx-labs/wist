@@ -153,6 +153,79 @@ func TestMermaidInMarkdown(t *testing.T) {
 	}
 }
 
+func TestTableAlignmentAndCellWrapping(t *testing.T) {
+	md := strings.Join([]string{
+		"| Name | Count | Notes |",
+		"| :--- | ---: | :---: |",
+		"| alpha | 42 | A long description that should wrap inside its column |",
+		`| b\|c | 7 | ok |`,
+	}, "\n")
+	lines := Markdown(md, 42, StBase)
+	out := text(lines)
+
+	// Must stay bordered (not flattened) and honor max width.
+	if !strings.Contains(out, "├─") || !strings.Contains(out, "┼") {
+		t.Fatalf("expected bordered table even when wrapping:\n%s", out)
+	}
+	if !strings.Contains(out, "b|c") {
+		t.Errorf("escaped pipe not unescaped:\n%s", out)
+	}
+	for i, l := range lines {
+		if l.Width() > 42 {
+			t.Errorf("table row %d exceeds width 42 (got %d): %q", i, l.Width(), text([]Line{l}))
+		}
+	}
+	// Right-aligned Count column: "42" should have leading padding before it.
+	if !strings.Contains(out, "│    42 │") {
+		t.Errorf("expected right-aligned Count column:\n%s", out)
+	}
+	// Wrapped description should produce more than 4 lines (header + sep + >=2 body rows).
+	if len(lines) < 5 {
+		t.Errorf("expected wrapped multi-line table row, got %d lines:\n%s", len(lines), out)
+	}
+}
+
+func TestNestedQuotesFootnotesAndMarkdownImages(t *testing.T) {
+	md := strings.Join([]string{
+		"> outer",
+		"> > inner quote",
+		"",
+		"See details[^1] and ![arch diagram](https://example.com/arch.png).",
+		"",
+		"[^1]: Footnote explanation here.",
+	}, "\n")
+	out := text(Markdown(md, 80, StBase))
+	for _, want := range []string{
+		"▎ outer",
+		"▎ ▎ inner quote",
+		"details[^1]",
+		"[🖼 arch diagram] (https://example.com/arch.png)",
+		"[^1]: Footnote explanation here.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "![arch") {
+		t.Errorf("raw markdown image syntax leaked:\n%s", out)
+	}
+}
+
+func TestLangForPath(t *testing.T) {
+	cases := map[string]string{
+		"pkg/render/markdown.go": "go",
+		"src/lib.rs":             "rs",
+		"web/App.tsx":            "tsx",
+		"Makefile":               "sh",
+		"notes.txt":              "",
+	}
+	for path, want := range cases {
+		if got := LangForPath(path); got != want {
+			t.Errorf("LangForPath(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
 func TestHighlightBlockStyleFollowsThemeAndHTMLUTF8(t *testing.T) {
 	defer ApplyTheme("dark", nil)
 	ApplyTheme("light", nil)

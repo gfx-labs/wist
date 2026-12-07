@@ -1,6 +1,7 @@
 package render
 
 import (
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -122,6 +123,36 @@ func init() {
 var generic = &langSpec{family: "generic", quotes: "\"'`", lineComment: []string{"//"},
 	kw:     set("func fn def function class return if else for while let const var import from package use pub struct type interface match in"),
 	consts: set("true false nil null None True False"),
+}
+
+// HighlightLine colors one line of code, carrying block comment/string state
+// across lines.
+func HighlightLine(src, lang string, state int) ([]Span, int) {
+	return highlightLine(src, lang, state)
+}
+
+// LangForPath infers a syntax-highlighting language from a file path, or
+// returns "" when the extension is unrecognized.
+func LangForPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	base := strings.ToLower(filepath.Base(path))
+	switch base {
+	case "makefile", "gnumakefile", "dockerfile", "containerfile":
+		return "sh"
+	}
+	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(base)), ".")
+	if ext == "" {
+		return ""
+	}
+	if _, ok := langs[ext]; ok {
+		return ext
+	}
+	if ext == "diff" || ext == "patch" {
+		return ext
+	}
+	return ""
 }
 
 // highlight colors one line of code without cross-line state.
