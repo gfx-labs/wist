@@ -11,7 +11,7 @@ import (
 // small spec; the tokenizer is shared and works line by line, carrying only
 // "inside a block comment/string" as state between lines.
 
-var stKeyword, stType, stFunc, stString, stNumber, stComment, stConst, stMeta, stKey, stOrangeNum tcell.Style
+var stKeyword, stType, stFunc, stString, stNumber, stComment, stConst, stMeta, stKey, stOrangeNum, stMath, stMathStruct tcell.Style
 
 func init() { refreshStyles() }
 
@@ -29,6 +29,8 @@ func refreshStyles() {
 	stConst = tcell.StyleDefault.Foreground(COrange)
 	stMeta = tcell.StyleDefault.Foreground(CUser)
 	stKey = tcell.StyleDefault.Foreground(CAccent)
+	stMath = tcell.StyleDefault.Foreground(CCyan)
+	stMathStruct = tcell.StyleDefault.Foreground(CDim)
 	mmStyles = [...]tcell.Style{0: StBase, mmEdge: StDim, mmBox: StAccent, mmText: StBase, mmLabel: StYellow, mmArrow: StAccent}
 }
 

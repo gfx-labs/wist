@@ -1,6 +1,7 @@
 // Package render turns text into styled screen lines: spans and lines,
 // wrapping and truncation, a streaming markdown renderer, syntax
-// highlighting, an ASCII mermaid renderer, and the color theme.
+// highlighting, an ASCII mermaid renderer, LaTeX math rendering, and the
+// color theme.
 package render
 
 import (
@@ -94,6 +95,11 @@ func MarkdownDoc(md string, width int, base tcell.Style) ([]Line, []CodeRef) {
 	var code []string
 	codeStart := 0
 	hlState := 0
+	inMath := false
+	mathEnd := ""
+	var mathLines []string
+	mathStart := 0
+	mathIndent := Line{{"  ", base}}
 	var lists []listCtx
 	contIndent := -1 // indent of text continuing the last list item
 	contPad := 0
@@ -114,6 +120,13 @@ func MarkdownDoc(md string, width int, base tcell.Style) ([]Line, []CodeRef) {
 		}
 		return l
 	}
+	emitMath := func(src string) {
+		if eq := MathDisplay(src, max(width-2, 8)); eq != nil {
+			for _, d := range eq {
+				out = append(out, cutLine(append(append(Line{}, mathIndent...), d...), width))
+			}
+		}
+	}
 	closeCode := func(closed bool) {
 		src := strings.Join(code, "\n")
 		if closed {
@@ -122,6 +135,13 @@ func MarkdownDoc(md string, width int, base tcell.Style) ([]Line, []CodeRef) {
 				if dia := Mermaid(src); dia != nil {
 					out = out[:codeStart+1]
 					for _, d := range dia {
+						out = append(out, cutLine(append(append(Line{}, codeBar...), d...), width))
+					}
+				}
+			} else if strings.EqualFold(lang, "math") {
+				if eq := MathDisplay(src, max(width-codeBar.Width(), 8)); eq != nil {
+					out = out[:codeStart+1]
+					for _, d := range eq {
 						out = append(out, cutLine(append(append(Line{}, codeBar...), d...), width))
 					}
 				}
@@ -157,6 +177,47 @@ func MarkdownDoc(md string, width int, base tcell.Style) ([]Line, []CodeRef) {
 			codeStart = len(out)
 			out = append(out, header(lang, false))
 			continue
+		}
+
+		if inMath {
+			if idx := strings.Index(trimmed, mathEnd); idx >= 0 {
+				if before := strings.TrimSpace(trimmed[:idx]); before != "" {
+					mathLines = append(mathLines, before)
+				}
+				inMath = false
+				out = out[:mathStart]
+				emitMath(strings.Join(mathLines, "\n"))
+				mathLines = nil
+				if after := strings.TrimSpace(trimmed[idx+len(mathEnd):]); after != "" {
+					out = append(out, Wrap(inlineRefs(after, base, refs), width, nil, nil)...)
+				}
+				continue
+			}
+			mathLines = append(mathLines, raw)
+			if trimmed != "" {
+				out = append(out, Wrap([]Span{{trimmed, StDim}}, width, mathIndent, mathIndent)...)
+			}
+			continue
+		}
+		if open, closeDelim, ok := displayMathOpen(trimmed); ok {
+			rest := trimmed[len(open):]
+			if strings.HasSuffix(rest, closeDelim) {
+				body := strings.TrimSpace(rest[:len(rest)-len(closeDelim)])
+				if body != "" && !strings.Contains(body, closeDelim) {
+					emitMath(body)
+					continue
+				}
+			} else if !strings.Contains(rest, closeDelim) {
+				inMath = true
+				mathEnd = closeDelim
+				mathStart = len(out)
+				mathLines = nil
+				if body := strings.TrimSpace(rest); body != "" {
+					mathLines = append(mathLines, body)
+					out = append(out, Wrap([]Span{{body, StDim}}, width, mathIndent, mathIndent)...)
+				}
+				continue
+			}
 		}
 
 		if trimmed == "" {
@@ -434,9 +495,6 @@ func inline(s string, base tcell.Style) []Span {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch {
-		case c == '\\' && i+1 < len(s) && strings.IndexByte("\\`*_[]()#+-.!~|", s[i+1]) >= 0:
-			b.WriteByte(s[i+1])
-			i++
 		case c == '`':
 			end := strings.IndexByte(s[i+1:], '`')
 			if end < 0 {
@@ -446,6 +504,38 @@ func inline(s string, base tcell.Style) []Span {
 			emit()
 			out = append(out, Span{s[i+1 : i+1+end], StCode})
 			i += end + 1
+		case c == '\\' && i+1 < len(s) && (s[i+1] == '(' || s[i+1] == '['):
+			closer := `\)`
+			if s[i+1] == '[' {
+				closer = `\]`
+			}
+			if end := findTeXClose(s, i+2, closer); end > i+2 {
+				emit()
+				out = append(out, MathInline(s[i+2:end], st)...)
+				i = end + 1
+				continue
+			}
+			b.WriteByte(s[i+1])
+			i++
+		case c == '\\' && i+1 < len(s) && strings.IndexByte("\\`*_[]()#+-.!~|$", s[i+1]) >= 0:
+			b.WriteByte(s[i+1])
+			i++
+		case c == '$' && i+1 < len(s) && s[i+1] == '$':
+			if end := findTeXClose(s, i+2, "$$"); end > i+2 {
+				emit()
+				out = append(out, MathInline(s[i+2:end], st)...)
+				i = end + 1
+				continue
+			}
+			b.WriteByte(c)
+		case c == '$':
+			if end := findInlineDollar(s, i); end > i+1 {
+				emit()
+				out = append(out, MathInline(s[i+1:end], st)...)
+				i = end
+				continue
+			}
+			b.WriteByte(c)
 		case c == '*' && i+1 < len(s) && s[i+1] == '*', c == '_' && i+1 < len(s) && s[i+1] == '_':
 			emit()
 			bold = !bold
@@ -667,28 +757,131 @@ func expandShortcutRefs(s string, refs map[string]string) string {
 	return b.String()
 }
 
-// mapOutsideCode applies f to the parts of s that are not `code spans`.
+// mapOutsideCode applies f to the parts of s that are not `code spans` or
+// inline math spans ($...$, $$...$$, \(...\), \[...\]).
 func mapOutsideCode(s string, f func(string) string) string {
-	if strings.IndexByte(s, '`') < 0 {
+	if !strings.ContainsAny(s, "`$\\") {
 		return f(s)
 	}
 	var b strings.Builder
-	for s != "" {
-		i := strings.IndexByte(s, '`')
-		if i < 0 {
-			b.WriteString(f(s))
-			break
+	segStart := 0
+	flush := func(end int) {
+		if end > segStart {
+			b.WriteString(f(s[segStart:end]))
 		}
-		j := strings.IndexByte(s[i+1:], '`')
-		if j < 0 {
-			b.WriteString(f(s))
-			break
-		}
-		b.WriteString(f(s[:i]))
-		b.WriteString(s[i : i+j+2])
-		s = s[i+j+2:]
 	}
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '`':
+			end := strings.IndexByte(s[i+1:], '`')
+			if end < 0 {
+				continue
+			}
+			flush(i)
+			b.WriteString(s[i : i+end+2])
+			i += end + 1
+			segStart = i + 1
+		case '\\':
+			if i+1 < len(s) && (s[i+1] == '(' || s[i+1] == '[') {
+				closer := `\)`
+				if s[i+1] == '[' {
+					closer = `\]`
+				}
+				if end := findTeXClose(s, i+2, closer); end > i+2 {
+					flush(i)
+					b.WriteString(s[i : end+2])
+					i = end + 1
+					segStart = i + 1
+					continue
+				}
+			}
+			if i+1 < len(s) {
+				i++
+			}
+		case '$':
+			if i+1 < len(s) && s[i+1] == '$' {
+				if end := findTeXClose(s, i+2, "$$"); end > i+2 {
+					flush(i)
+					b.WriteString(s[i : end+2])
+					i = end + 1
+					segStart = i + 1
+					continue
+				}
+				i++
+				continue
+			}
+			if end := findInlineDollar(s, i); end > i+1 {
+				flush(i)
+				b.WriteString(s[i : end+1])
+				i = end
+				segStart = i + 1
+			}
+		}
+	}
+	flush(len(s))
 	return b.String()
+}
+
+func displayMathOpen(trimmed string) (open, closeDelim string, ok bool) {
+	if strings.HasPrefix(trimmed, "$$") && !strings.HasPrefix(trimmed, "$$$") {
+		return "$$", "$$", true
+	}
+	if strings.HasPrefix(trimmed, `\[`) {
+		return `\[`, `\]`, true
+	}
+	return "", "", false
+}
+
+// findTeXClose finds the index of closer starting at start, skipping escaped
+// characters and backtick code spans.
+func findTeXClose(s string, start int, closer string) int {
+	for i := start; i <= len(s)-len(closer); i++ {
+		if s[i] == '`' {
+			return -1
+		}
+		if strings.HasPrefix(s[i:], closer) {
+			return i
+		}
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+		}
+	}
+	return -1
+}
+
+// findInlineDollar returns the closing '$' index for an inline math span
+// starting at open, or -1 if open does not begin valid inline math (avoiding
+// currency amounts such as "$5" or "$5 and $10").
+func findInlineDollar(s string, open int) int {
+	if open > 0 && (isAlphaNumByte(s[open-1]) || s[open-1] == '$') {
+		return -1
+	}
+	if open+1 >= len(s) || s[open+1] == ' ' || s[open+1] == '\t' || s[open+1] == '$' {
+		return -1
+	}
+	for i := open + 1; i < len(s); i++ {
+		switch s[i] {
+		case '`':
+			return -1
+		case '\\':
+			if i+1 < len(s) {
+				i++
+			}
+		case '$':
+			if s[i-1] == ' ' || s[i-1] == '\t' {
+				return -1
+			}
+			if i+1 < len(s) && ((s[i+1] >= '0' && s[i+1] <= '9') || s[i+1] == '$') {
+				return -1
+			}
+			return i
+		}
+	}
+	return -1
+}
+
+func isAlphaNumByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
 // ImageMarker is the token placeholders start with.
