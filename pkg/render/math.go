@@ -1409,12 +1409,12 @@ func renderScriptBox(v *mScript, next mathNode, st tcell.Style, prev mathAtomKin
 			var stack []mathBox
 			baseIdx := 0
 			if v.sup != nil {
-				stack = append(stack, renderBox(v.sup, st, atomOpen))
+				stack = append(stack, scriptBox(v.sup, st))
 				baseIdx = 1
 			}
 			stack = append(stack, tallIntegralBox(st))
 			if v.sub != nil {
-				stack = append(stack, renderBox(v.sub, st, atomOpen))
+				stack = append(stack, scriptBox(v.sub, st))
 			}
 			op := vboxStack(stack, baseIdx, 'c')
 			var parts []mathBox
@@ -1431,12 +1431,12 @@ func renderScriptBox(v *mScript, next mathNode, st tcell.Style, prev mathAtomKin
 			var stack []mathBox
 			baseIdx := 0
 			if v.sup != nil {
-				stack = append(stack, renderBox(v.sup, st, atomOpen))
+				stack = append(stack, scriptBox(v.sup, st))
 				baseIdx = 1
 			}
 			stack = append(stack, textBox(t.text, st))
 			if v.sub != nil {
-				stack = append(stack, renderBox(v.sub, st, atomOpen))
+				stack = append(stack, scriptBox(v.sub, st))
 			}
 			op := vboxStack(stack, baseIdx, 'c')
 			var parts []mathBox
@@ -1476,10 +1476,10 @@ func renderScriptBox(v *mScript, next mathNode, st tcell.Style, prev mathAtomKin
 	var subBox, supBox mathBox
 	hasSub, hasSup := v.sub != nil, v.sup != nil
 	if hasSub {
-		subBox = renderBox(v.sub, st, atomOpen)
+		subBox = scriptBox(v.sub, st)
 	}
 	if hasSup {
-		supBox = renderBox(v.sup, st, atomOpen)
+		supBox = scriptBox(v.sup, st)
 	}
 
 	// Compact 1-line Unicode super/subscript when the base is 1 row tall and
@@ -1507,9 +1507,19 @@ func renderScriptBox(v *mScript, next mathNode, st tcell.Style, prev mathAtomKin
 			if okSub && okSup {
 				mSub, subOK := toScript(pSub, subMap)
 				mSup, supOK := toScript(pSup, superMap)
-				if subOK && supOK && uniseg.StringWidth(mSub) <= 2 && uniseg.StringWidth(mSup) <= 2 {
+				if subOK && supOK && uniseg.StringWidth(mSub) <= 3 && uniseg.StringWidth(mSup) <= 3 {
 					res := hbox(base, textBox(mSub+mSup, st))
 					return maybeTrailingSpace(res, baseKind, next, st), atomOrd
+				}
+				// When only one script has Unicode forms, keep it inline and
+				// place the other alone, so x_i^C takes two rows, not three.
+				switch {
+				case subOK && !supOK:
+					base = hbox(base, textBox(mSub, st))
+					hasSub = false
+				case supOK && !subOK:
+					base = hbox(base, textBox(mSup, st))
+					hasSup = false
 				}
 			}
 		}
@@ -1570,6 +1580,33 @@ func renderScriptBox(v *mScript, next mathNode, st tcell.Style, prev mathAtomKin
 	}
 	res := mathBox{rows: rows, w: base.w + scriptW, baseline: base.baseline}
 	return maybeTrailingSpace(res, baseKind, next, st), atomOrd
+}
+
+// scriptBox renders a sub- or superscript. As in TeX's script style,
+// relations and binary operators get no surrounding space, so a limit
+// reads j∉C or i=1 rather than j ∉ C.
+func scriptBox(n mathNode, st tcell.Style) mathBox {
+	items := []mathNode{n}
+	if seq, ok := n.(*mSeq); ok {
+		items = seq.items
+	}
+	var parts []mathBox
+	prev := atomOpen
+	for i, item := range items {
+		if t, ok := item.(*mText); ok && (t.kind == atomRel || t.kind == atomBin) {
+			parts = append(parts, textBox(t.text, st))
+			prev = t.kind
+			continue
+		}
+		var next mathNode
+		if i+1 < len(items) {
+			next = items[i+1]
+		}
+		b, k := renderItemBox(item, next, st, prev)
+		parts = append(parts, b)
+		prev = k
+	}
+	return hbox(parts...)
 }
 
 func maybeTrailingSpace(b mathBox, kind mathAtomKind, next mathNode, st tcell.Style) mathBox {

@@ -66,7 +66,7 @@ func TestMathDisplayEquations(t *testing.T) {
 	t.Run("integral_and_sum", func(t *testing.T) {
 		lines := MathDisplay(`\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}, \qquad \sum_{n=1}^{\infty} \frac{1}{n^2} = \frac{\pi^2}{6}`, 80)
 		out := text(lines)
-		for _, want := range []string{"⌠", "│", "⌡", "−∞", "∞", "√π", "∑", "n = 1", "─", "n²", "π²"} {
+		for _, want := range []string{"⌠", "│", "⌡", "−∞", "∞", "√π", "∑", "n=1", "─", "n²", "π²"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("missing %q in:\n%s", want, out)
 			}
@@ -118,7 +118,7 @@ func TestMathDisplayEquations(t *testing.T) {
 	t.Run("limit_with_tall_parens", func(t *testing.T) {
 		lines := MathDisplay(`\lim_{n \to \infty} \left(1 + \frac{1}{n}\right)^n = e`, 80)
 		out := text(lines)
-		for _, want := range []string{"lim", "n → ∞", "⎛", "⎜", "⎝", "⎞ⁿ", "= e"} {
+		for _, want := range []string{"lim", "n→∞", "⎛", "⎜", "⎝", "⎞ⁿ", "= e"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("missing %q in:\n%s", want, out)
 			}
@@ -164,7 +164,7 @@ func TestMathMarkdownDisplayBlocksAndStreaming(t *testing.T) {
 	}, "\n")
 	lines, codes := MarkdownDoc(md, 60, StBase)
 	out := text(lines)
-	for _, want := range []string{"─", "lim", "n → ∞", "π²", CopyLabel} {
+	for _, want := range []string{"─", "lim", "n→∞", "π²", CopyLabel} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
@@ -201,5 +201,20 @@ func TestMathMalformedResilience(t *testing.T) {
 	for _, in := range inputs {
 		_ = MathInline(in, StBase)
 		_ = MathDisplay(in, 40)
+	}
+}
+
+// TestMathDisplayScripts checks scripts stay compact: a subscript with a
+// Unicode form stays inline when its superscript has none, and limits
+// carry no spaces around relations.
+func TestMathDisplayScripts(t *testing.T) {
+	got := text(MathDisplay(`\|o_i^C - o_i\|_2 + \sum_{j \notin C} v_j`, 80))
+	for _, want := range []string{"‖oᵢ", "j∉C"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if rows := strings.Split(strings.TrimRight(text(MathDisplay(`o_i^C`, 80)), "\n"), "\n"); len(rows) != 2 {
+		t.Errorf("o_i^C: got %d rows, want 2: %q", len(rows), rows)
 	}
 }
