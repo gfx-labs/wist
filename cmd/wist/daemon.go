@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"syscall"
 
+	acp "github.com/gfx-labs/go-acp"
 	"github.com/gfx-labs/wist/pkg/agent"
 	"github.com/gfx-labs/wist/pkg/ask"
 	"github.com/gfx-labs/wist/pkg/config"
@@ -54,10 +56,16 @@ func daemonCommand(cfg config.Config) *cli.Command {
 		},
 		Commands: []*cli.Command{{
 			Name:  "stop",
-			Usage: "stop the running daemon and its agent",
-			Flags: []cli.Flag{socketFlag(&socket)},
-			Action: func(ctx context.Context, _ *cli.Command) error {
-				if err := stopDaemon(ctx, socket); err != nil {
+			Usage: "stop the running daemon and its agent, unless a turn is running or waiting",
+			Flags: []cli.Flag{
+				socketFlag(&socket),
+				&cli.BoolFlag{Name: "force", Aliases: []string{"f"}, Usage: "stop even while turns are running or waiting"},
+			},
+			Action: func(ctx context.Context, cmd *cli.Command) error {
+				if err := stopDaemon(ctx, socket, cmd.Bool("force")); err != nil {
+					if re, ok := errors.AsType[*acp.RequestError](err); ok {
+						return cli.Exit("wist daemon stop: "+re.Message+" (use --force to stop anyway)", 1)
+					}
 					return cli.Exit("wist daemon stop: "+err.Error(), 1)
 				}
 				return nil
@@ -92,7 +100,7 @@ func daemonCommand(cfg config.Config) *cli.Command {
 	}
 }
 
-func stopDaemon(ctx context.Context, socket string) error {
-	_, err := daemon.Request(ctx, socket, daemon.MethodShutdown, map[string]any{})
+func stopDaemon(ctx context.Context, socket string, force bool) error {
+	_, err := daemon.Request(ctx, socket, daemon.MethodShutdown, daemon.ShutdownRequest{Force: force})
 	return err
 }

@@ -15,7 +15,7 @@ wist --profile agy                    # use another agent profile (also -P, $WIS
 wist ask "explain this repository"    # one prompt, no UI (see below)
 wist sessions -w 'gfx-labs'           # stored sessions, filtered by workdir (see below)
 wist profiles                         # list agent profiles
-wist daemon stop                      # stop the daemon and its agents
+wist daemon stop [--force]            # stop the daemon and its agents; refuses while a turn is running or waiting
 wist --help                           # all flags; wist ask --help for ask
 ```
 

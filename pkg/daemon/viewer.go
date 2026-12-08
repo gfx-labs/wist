@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -828,7 +829,24 @@ func (v *viewer) reload(context.Context, string, jsontext.Value) (any, *acp.Requ
 	return map[string]any{}, nil
 }
 
-func (v *viewer) stopDaemon(ctx context.Context, _ string, _ jsontext.Value) (any, *acp.RequestError) {
+// ShutdownRequest is the params of MethodShutdown.
+type ShutdownRequest struct {
+	// Force stops the daemon even while turns are running or waiting.
+	Force bool `json:"force,omitempty"`
+}
+
+func (v *viewer) stopDaemon(ctx context.Context, _ string, params jsontext.Value) (any, *acp.RequestError) {
+	req, rerr := decode[ShutdownRequest](params)
+	if rerr != nil {
+		return nil, rerr
+	}
+	if !req.Force {
+		if active := v.d.activeSessions(); len(active) > 0 {
+			e := acp.NewInternalError(map[string]any{"sessions": active})
+			e.Message = fmt.Sprintf("%d session(s) running or waiting for permission: %s", len(active), strings.Join(active, ", "))
+			return nil, e
+		}
+	}
 	if !acp.AfterResponse(ctx, v.d.shutdown) {
 		v.d.shutdown()
 	}

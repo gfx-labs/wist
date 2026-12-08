@@ -1150,3 +1150,41 @@ func TestShutdownWaitsForUpstreamTeardown(t *testing.T) {
 		t.Fatalf("Run returned before upstream agent finished exiting: %v", err)
 	}
 }
+
+// TestShutdownRefusesActiveTurn checks shutdown is refused while a turn waits
+// on a permission, and that force stops the daemon anyway.
+func TestShutdownRefusesActiveTurn(t *testing.T) {
+	dir := t.TempDir()
+	socket, stop := startDaemon(t, dir)
+	defer stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	v := connectViewer(t, socket, false)
+	ns, err := v.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = v.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("wait for cancel")}) }()
+	v.waitFor(t, "tool: run wait for cancel")
+
+	_, err = Request(ctx, socket, MethodShutdown, ShutdownRequest{})
+	if err == nil || !strings.Contains(err.Error(), string(ns.SessionId)) {
+		t.Fatalf("shutdown with a running turn: err = %v", err)
+	}
+	if _, err := Request(ctx, socket, MethodShutdown, ShutdownRequest{Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c, err := net.Dial("unix", socket)
+		if err != nil {
+			break
+		}
+		_ = c.Close()
+		if time.Now().After(deadline) {
+			t.Fatal("daemon still listening after forced shutdown")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

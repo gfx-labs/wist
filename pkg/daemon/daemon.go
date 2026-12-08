@@ -383,6 +383,21 @@ func (d *Daemon) attachLocked(s *session, v *viewer) {
 	d.changedLocked(s)
 }
 
+// activeSessions lists the sessions with a running turn or a pending
+// permission question.
+func (d *Daemon) activeSessions() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var ids []string
+	for _, s := range d.sessions {
+		if s.busy || len(s.perms) > 0 {
+			ids = append(ids, string(s.id))
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
 // fill copies the session's live state into r.
 func (s *session) fill(r *StoredSession) {
 	r.Busy, r.Viewers, r.Waiting = s.busy, len(s.viewers), len(s.perms)
