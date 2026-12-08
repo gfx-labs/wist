@@ -776,7 +776,7 @@ func (u *UI) localCommand(text string) bool {
 	case "copy":
 		for i := len(u.blocks) - 1; i >= 0; i-- {
 			if u.blocks[i].kind == kindAgent {
-				u.sc.SetClipboard([]byte(u.blocks[i].text))
+				u.setClipboard(u.blocks[i].text)
 				u.notify("copied last answer")
 				return true
 			}

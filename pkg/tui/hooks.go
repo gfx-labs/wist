@@ -108,7 +108,7 @@ func (u *UI) renderMouse(ev *tcell.EventMouse) bool {
 			u.rs.sel = selection{}
 			return true
 		}
-		u.sc.SetClipboard([]byte(text))
+		u.setClipboard(text)
 		u.notify(fmt.Sprintf("copied %d chars", len([]rune(text))))
 		return true
 	}

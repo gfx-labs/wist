@@ -1648,9 +1648,7 @@ func (u *UI) spCopySelectedID() {
 	if entry == nil {
 		return
 	}
-	if u.sc != nil {
-		u.sc.SetClipboard([]byte(entry.ID))
-	}
+	u.setClipboard(string(entry.ID))
 	sp.setNotice("copied " + shortSessionID(string(entry.ID)))
 }
 

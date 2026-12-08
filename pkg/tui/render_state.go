@@ -220,7 +220,7 @@ func (u *UI) copyCodeEntry(c *codeEntry) {
 	if len(text) > maxCopyBytes {
 		text = text[:maxCopyBytes]
 	}
-	u.sc.SetClipboard([]byte(text))
+	u.setClipboard(text)
 	what := "code"
 	if c.ref.Lang != "" {
 		what = c.ref.Lang
@@ -266,6 +266,7 @@ func (u *UI) decorateTranscript() {
 		if b.less(a) {
 			a, b = b, a
 		}
+		useReverse := render.CSelBg == tcell.ColorDefault || render.CPanelBg == tcell.ColorDefault
 		for li := max(a.line, v.start); li <= b.line && li < v.end; li++ {
 			from, to := 0, v.w-v.x
 			if li == a.line {
@@ -274,7 +275,12 @@ func (u *UI) decorateTranscript() {
 			if li == b.line {
 				to = b.col + 1
 			}
-			restyle(sc, v.x+from, v.top+li-v.start, to-from, func(st tcell.Style) tcell.Style { return st.Background(render.CSelBg) })
+			restyle(sc, v.x+from, v.top+li-v.start, to-from, func(st tcell.Style) tcell.Style {
+				if useReverse {
+					return st.Reverse(true)
+				}
+				return st.Background(render.CSelBg)
+			})
 		}
 	}
 }
