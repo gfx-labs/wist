@@ -5,6 +5,8 @@ package tui
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net"
@@ -93,6 +95,13 @@ func Run(o Options, cfg config.Config) error {
 // startConn serves ACP on the daemon connection until ctx ends.
 func startConn(ctx context.Context, c net.Conn, ui *UI) *acp.ClientSideConnection {
 	conn := acp.NewClientSideConnection(&client{ui: ui}, c, c, nil)
+	_ = conn.RegisterExtensionNotification(daemon.MethodSessionChanged, func(_ context.Context, _ string, params jsontext.Value) (any, *acp.RequestError) {
+		var s daemon.StoredSession
+		if json.Unmarshal(params, &s) == nil {
+			ui.post(func(u *UI) { u.sessionChanged(s) })
+		}
+		return nil, nil
+	})
 	go func() {
 		err := conn.Serve(ctx)
 		ui.post(func(u *UI) {

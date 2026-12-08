@@ -248,6 +248,12 @@ func (u *UI) drawTranscript(top, bottom, w int) {
 	}
 
 	maxScroll := max(0, len(all)-height)
+	// Scrolled up, keep the same lines in view while output arrives below:
+	// scroll counts lines from the bottom, so it grows with the transcript.
+	// A width change reflows everything, so the offset is kept then.
+	if prev := u.rs.view; u.scroll > 0 && prev.w == w-1 && prev.total > 0 {
+		u.scroll = max(0, u.scroll+len(all)-prev.total)
+	}
 	u.scroll = min(u.scroll, maxScroll)
 	start := max(0, len(all)-height-u.scroll)
 	end := min(len(all), start+height)

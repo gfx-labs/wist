@@ -53,6 +53,9 @@ type UI struct {
 	lastSession    string
 	title          string
 	options        []acp.SessionConfigOption
+	// adopted is the session whose running turn this window did not start
+	// but shows as busy (see sessionChanged).
+	adopted acp.SessionId
 	// pendingOptions are option values picked before the window has a
 	// session, set on the session the first prompt creates.
 	pendingOptions []acp.SetSessionConfigOptionRequest
@@ -319,6 +322,8 @@ func (u *UI) connect(ctx context.Context, resume acp.SessionId, prompt string, a
 			u.agentName = init.AgentInfo.Name + " " + init.AgentInfo.Version
 		}
 	})
+	// Follow busy state, so a turn already running in a loaded session shows.
+	_, _ = u.conn.SendExtensionRequest(ctx, daemon.MethodWatch, map[string]any{})
 	if resume != "" {
 		if !init.AgentCapabilities.LoadSession {
 			u.post(func(u *UI) { u.info("the agent cannot load sessions") })
@@ -788,6 +793,24 @@ func (u *UI) promptBlocks(text string) []acp.ContentBlock {
 		}
 	}
 	return blocks
+}
+
+// sessionChanged follows the daemon's session state. A window that loads a
+// session while a turn runs there, such as after /reload, did not send that
+// prompt: it shows the turn as running until the daemon reports it done.
+func (u *UI) sessionChanged(s daemon.StoredSession) {
+	if acp.SessionId(s.ID) != u.session {
+		return
+	}
+	switch {
+	case s.Busy && !u.busy:
+		u.busy, u.adopted = true, u.session
+		u.turnStart = time.Now()
+	case !s.Busy && u.adopted == u.session:
+		u.busy, u.adopted = false, ""
+		u.info("turn finished")
+		u.sendQueued()
+	}
 }
 
 func (u *UI) endTurn(id acp.SessionId, resp acp.PromptResponse, err error) {
