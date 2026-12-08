@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"os/exec"
@@ -89,7 +90,8 @@ func (u *UI) enableInlineImages() {
 			if err != nil {
 				return nil
 			}
-			return termimg.EncodePNG(img)
+			padded, _, _ := termimg.PadToCells(img, cw, ch, 'l')
+			return termimg.EncodePNG(padded)
 		})
 	}
 }
@@ -122,7 +124,8 @@ func (m *mathImages) lines(tex string, width int) []render.Line {
 	}
 	cols, rows := im.cols, im.rows
 	if cols > width {
-		rows = max(1, rows*width/cols)
+		// Too wide: the terminal scales it down to fit.
+		rows = max(1, (rows*width+cols-1)/cols)
 		cols = width
 	}
 	return g.placeholders(im.id, cols, rows, func() []byte { return im.png })
@@ -163,12 +166,12 @@ func (m *mathImages) typeset(key string, id uint32, tex string, cw, ch int, fg [
 	im := &mathImage{id: id}
 	data, err := typesetMath(tex, ch, fg)
 	if err == nil {
-		var cfg image.Config
-		cfg, err = png.DecodeConfig(bytes.NewReader(data))
+		var src image.Image
+		src, err = png.Decode(bytes.NewReader(data))
 		if err == nil {
-			im.png = data
-			im.cols = max(1, (cfg.Width+cw-1)/cw)
-			im.rows = max(1, (cfg.Height+ch-1)/ch)
+			// Whole cells, so the terminal draws the glyphs unscaled.
+			padded, cols, rows := termimg.PadToCells(src, cw, ch, 'l')
+			im.png, im.cols, im.rows = termimg.EncodePNG(padded), cols, rows
 		}
 	}
 	im.failed = err != nil
@@ -189,7 +192,7 @@ func (m *mathImages) typeset(key string, id uint32, tex string, cw, ch int, fg [
 // cell height of ch pixels, in the color fg. Results are cached on disk.
 func typesetMath(tex string, ch int, fg [3]int32) ([]byte, error) {
 	dpi := ch * 6
-	sum := sha256.Sum256(fmt.Appendf(nil, "%s\x00%d\x00%v", tex, dpi, fg))
+	sum := sha256.Sum256(fmt.Appendf(nil, "alpha\x00%s\x00%d\x00%v", tex, dpi, fg))
 	dir := os.Getenv("XDG_CACHE_HOME")
 	if dir == "" {
 		home, _ := os.UserHomeDir()
@@ -233,14 +236,29 @@ func typesetMath(tex string, ch int, fg [3]int32) ([]byte, error) {
 	if err := run("latex", "-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape", "m.tex"); err != nil {
 		return nil, err
 	}
-	color := fmt.Sprintf("RGB %d %d %d", fg[0], fg[1], fg[2])
-	if err := run("dvipng", "-q", "-T", "tight", "-D", fmt.Sprint(dpi), "-bg", "Transparent", "-fg", color, "-o", "m.png", "m.dvi"); err != nil {
+	// dvipng's transparent background antialiases against white, which
+	// fringes glyphs on a dark terminal. Render black on white and turn
+	// darkness into alpha over the text color instead.
+	if err := run("dvipng", "-q", "-T", "tight", "-D", fmt.Sprint(dpi), "-bg", "rgb 1 1 1", "-fg", "rgb 0 0 0", "-o", "m.png", "m.dvi"); err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(filepath.Join(work, "m.png"))
+	raw, err := os.ReadFile(filepath.Join(work, "m.png"))
 	if err != nil {
 		return nil, err
 	}
+	src, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	b := src.Bounds()
+	out := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	for y := range b.Dy() {
+		for x := range b.Dx() {
+			gray := color.GrayModel.Convert(src.At(b.Min.X+x, b.Min.Y+y)).(color.Gray).Y
+			out.SetNRGBA(x, y, color.NRGBA{uint8(fg[0]), uint8(fg[1]), uint8(fg[2]), 255 - gray})
+		}
+	}
+	data := termimg.EncodePNG(out)
 	if err := os.MkdirAll(dir, 0o700); err == nil {
 		_ = os.WriteFile(cached, data, 0o600)
 	}

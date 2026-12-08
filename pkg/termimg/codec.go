@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	_ "image/gif"
 	_ "image/jpeg"
 	"image/png"
@@ -84,6 +85,22 @@ func scaleBox(src image.Image, w, h int) *image.RGBA {
 }
 
 // EncodePNG encodes img as PNG.
+// PadToCells pads img with transparent pixels to whole cw x ch cells and
+// returns the cell count. A terminal then shows it over cols x rows cells
+// at its own size, unscaled and sharp. align 'c' centers it horizontally.
+func PadToCells(img image.Image, cw, ch int, align byte) (out *image.RGBA, cols, rows int) {
+	b := img.Bounds()
+	cols, rows = max(1, (b.Dx()+cw-1)/cw), max(1, (b.Dy()+ch-1)/ch)
+	out = image.NewRGBA(image.Rect(0, 0, cols*cw, rows*ch))
+	x := 0
+	if align == 'c' {
+		x = (cols*cw - b.Dx()) / 2
+	}
+	y := (rows*ch - b.Dy()) / 2
+	draw.Draw(out, image.Rect(x, y, x+b.Dx(), y+b.Dy()), img, b.Min, draw.Src)
+	return out, cols, rows
+}
+
 func EncodePNG(img image.Image) []byte {
 	var b bytes.Buffer
 	enc := png.Encoder{CompressionLevel: png.BestSpeed}
