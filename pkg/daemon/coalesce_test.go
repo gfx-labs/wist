@@ -48,3 +48,32 @@ func TestCoalesce(t *testing.T) {
 		t.Fatal("kept the wrong usage update or changed the stored updates")
 	}
 }
+
+// TestCoalesceFoldsToolUpdates checks updates fold into their tool call in
+// its original position, and an update without a tool call stays one event.
+func TestCoalesceFoldsToolUpdates(t *testing.T) {
+	str := func(s string) *string { return &s }
+	done := acp.ToolCallStatusCompleted
+	out := []acp.ToolCallContent{{Content: &acp.ToolCallContentContent{Content: acp.ContentBlock{Text: &acp.ContentBlockText{Text: "out"}}}}}
+	in := []acp.SessionUpdate{
+		{ToolCall: &acp.SessionUpdateToolCall{ToolCallId: "a", Title: "run"}},
+		{ToolCallUpdate: &acp.SessionToolCallUpdate{ToolCallId: "b", Title: str("orphan")}},
+		{ToolCallUpdate: &acp.SessionToolCallUpdate{ToolCallId: "a", Content: out}},
+		{ToolCallUpdate: &acp.SessionToolCallUpdate{ToolCallId: "b", Status: &done}},
+		{ToolCallUpdate: &acp.SessionToolCallUpdate{ToolCallId: "a", Title: str("ran"), Status: &done}},
+	}
+	got := coalesce(in)
+	if len(got) != 2 {
+		t.Fatalf("got %d events, want 2", len(got))
+	}
+	a, b := got[0].ToolCall, got[1].ToolCallUpdate
+	if a == nil || a.Title != "ran" || a.Status != done || len(a.Content) != 1 {
+		t.Fatalf("folded tool call = %+v", a)
+	}
+	if b == nil || *b.Title != "orphan" || b.Status == nil || *b.Status != done {
+		t.Fatalf("folded update = %+v", b)
+	}
+	if in[0].ToolCall.Title != "run" || in[1].ToolCallUpdate.Status != nil {
+		t.Fatal("changed the stored updates")
+	}
+}
