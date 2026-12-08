@@ -553,6 +553,7 @@ func (v *viewer) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	d.mu.Lock()
 	up := s.up
 	s.busy = true
+	s.turnAutoApprove = false
 	d.changedLocked(s)
 	// The agent does not echo the prompt, so the other viewers see it
 	// here, and the store keeps it for replay.
@@ -566,6 +567,7 @@ func (v *viewer) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	resp, err := up.conn.Prompt(context.WithoutCancel(ctx), p)
 	d.mu.Lock()
 	s.busy = false
+	s.turnAutoApprove = false
 	d.flushLocked(s)
 	cwd, prof := s.cwd, s.profile
 	d.mu.Unlock()
@@ -607,20 +609,49 @@ func (v *viewer) SetSessionConfigOption(ctx context.Context, p acp.SetSessionCon
 	if err := v.d.ensureLive(ctx, s, v.getProfile(), nil); err != nil {
 		return acp.SetSessionConfigOptionResponse{}, err
 	}
+	var gen uint64
+	var isMode, optimistic bool
 	v.d.mu.Lock()
 	up := s.up
-	v.d.mu.Unlock()
 	if up == nil {
+		v.d.mu.Unlock()
 		return acp.SetSessionConfigOptionResponse{}, acp.NewInternalError(map[string]any{"error": "session has no active agent"})
 	}
+	var wantAuto, valid bool
+	isMode, wantAuto, valid = requestedModeAuto(s.config, s.modes, p)
+	if isMode && valid {
+		wasAuto := isAutoMode(s.config, s.modes)
+		if !wasAuto && wantAuto && (s.busy || len(s.perms) > 0) {
+			s.modeGen++
+			gen = s.modeGen
+			s.turnAutoApprove = true
+			optimistic = true
+			autoApprovePendingLocked(s)
+		} else if !wantAuto && s.turnAutoApprove {
+			s.modeGen++
+			s.turnAutoApprove = false
+		}
+	}
+	v.d.mu.Unlock()
 	resp, err := up.conn.SetSessionConfigOption(ctx, p)
 	if err != nil {
+		if optimistic {
+			v.d.mu.Lock()
+			if s.modeGen == gen && !isAutoMode(s.config, s.modes) {
+				s.turnAutoApprove = false
+			}
+			v.d.mu.Unlock()
+		}
 		return resp, err
 	}
 	u := acp.SessionUpdate{ConfigOptionUpdate: &acp.SessionConfigOptionUpdate{ConfigOptions: resp.ConfigOptions}}
 	v.d.mu.Lock()
+	wasAuto := isAutoMode(s.config, s.modes)
 	v.d.recordLocked(s, u)
 	v.d.broadcastLocked(s, v, u)
+	if isMode || wasAuto != isAutoMode(s.config, s.modes) {
+		v.d.syncTurnAutoApproveLocked(s, wasAuto)
+	}
 	v.d.mu.Unlock()
 	return resp, nil
 }
@@ -633,20 +664,45 @@ func (v *viewer) SetSessionMode(ctx context.Context, p acp.SetSessionModeRequest
 	if err := v.d.ensureLive(ctx, s, v.getProfile(), nil); err != nil {
 		return acp.SetSessionModeResponse{}, err
 	}
+	var gen uint64
+	var optimistic bool
 	v.d.mu.Lock()
 	up := s.up
-	v.d.mu.Unlock()
 	if up == nil {
+		v.d.mu.Unlock()
 		return acp.SetSessionModeResponse{}, acp.NewInternalError(map[string]any{"error": "session has no active agent"})
 	}
+	if wantAuto, valid := requestedLegacyModeAuto(s.config, s.modes, p.ModeId); valid {
+		wasAuto := isAutoMode(s.config, s.modes)
+		if !wasAuto && wantAuto && (s.busy || len(s.perms) > 0) {
+			s.modeGen++
+			gen = s.modeGen
+			s.turnAutoApprove = true
+			optimistic = true
+			autoApprovePendingLocked(s)
+		} else if !wantAuto && s.turnAutoApprove {
+			s.modeGen++
+			s.turnAutoApprove = false
+		}
+	}
+	v.d.mu.Unlock()
 	resp, err := up.conn.SetSessionMode(ctx, p)
 	if err != nil {
+		if optimistic {
+			v.d.mu.Lock()
+			if s.modeGen == gen && !isAutoMode(s.config, s.modes) {
+				s.turnAutoApprove = false
+			}
+			v.d.mu.Unlock()
+		}
 		return resp, err
 	}
 	u := acp.SessionUpdate{CurrentModeUpdate: &acp.SessionCurrentModeUpdate{CurrentModeId: p.ModeId}}
 	v.d.mu.Lock()
+	wasAuto := isAutoMode(s.config, s.modes)
 	v.d.recordLocked(s, u)
 	v.d.broadcastLocked(s, v, u)
+	v.d.syncTurnAutoApproveLocked(s, wasAuto)
 	v.d.mu.Unlock()
 	return resp, nil
 }
@@ -882,23 +938,119 @@ func (v *viewer) options(ctx context.Context, _ string, _ jsontext.Value) (any, 
 	return map[string]any{"configOptions": opts}, nil
 }
 
+func isModeSelect(s *acp.SessionConfigOptionSelect) bool {
+	return s != nil && ((s.Category != nil && *s.Category == acp.SessionConfigOptionCategoryMode) || s.Id == "mode")
+}
+
+func isAutoValue(value, name string) bool {
+	return strings.EqualFold(value, "auto") || strings.EqualFold(name, "auto")
+}
+
+func modeSelectOption(opts []acp.SessionConfigOption) *acp.SessionConfigOptionSelect {
+	for _, o := range opts {
+		if isModeSelect(o.Select) {
+			return o.Select
+		}
+	}
+	return nil
+}
+
+func isAutoMode(opts []acp.SessionConfigOption, modes *acp.SessionModeState) bool {
+	if s := modeSelectOption(opts); s != nil && s.CurrentValue != "" {
+		var name string
+		if c, ok := findSelectOption(s.Options, s.CurrentValue); ok {
+			name = c.Name
+		}
+		return isAutoValue(string(s.CurrentValue), name)
+	}
+	if modes != nil && modes.CurrentModeId != "" {
+		var name string
+		for _, m := range modes.AvailableModes {
+			if m.Id == modes.CurrentModeId {
+				name = m.Name
+				break
+			}
+		}
+		return isAutoValue(string(modes.CurrentModeId), name)
+	}
+	return false
+}
+
+func requestedModeAuto(opts []acp.SessionConfigOption, modes *acp.SessionModeState, req acp.SetSessionConfigOptionRequest) (isMode, auto, valid bool) {
+	if req.ValueId == nil {
+		return false, false, false
+	}
+	if s := modeSelectOption(opts); s != nil {
+		if req.ValueId.ConfigId != s.Id {
+			return false, false, false
+		}
+		if c, ok := findSelectOption(s.Options, req.ValueId.Value); ok {
+			return true, isAutoValue(string(c.Value), c.Name), true
+		}
+		return true, false, false
+	}
+	if req.ValueId.ConfigId != "mode" {
+		return false, false, false
+	}
+	if modes != nil {
+		want := acp.SessionModeId(req.ValueId.Value)
+		for _, m := range modes.AvailableModes {
+			if m.Id == want {
+				return true, isAutoValue(string(m.Id), m.Name), true
+			}
+		}
+	}
+	return true, false, false
+}
+
+func requestedLegacyModeAuto(opts []acp.SessionConfigOption, modes *acp.SessionModeState, modeID acp.SessionModeId) (auto, valid bool) {
+	if modes != nil {
+		for _, m := range modes.AvailableModes {
+			if m.Id == modeID {
+				return isAutoValue(string(m.Id), m.Name), true
+			}
+		}
+	}
+	if s := modeSelectOption(opts); s != nil {
+		if c, ok := findSelectOption(s.Options, acp.SessionConfigValueId(modeID)); ok {
+			return isAutoValue(string(c.Value), c.Name), true
+		}
+	}
+	return false, false
+}
+
+// syncConfigMode returns a non-mutating copy of opts with the mode select
+// option updated to modeID when modeID is an offered choice.
+func syncConfigMode(opts []acp.SessionConfigOption, modeID acp.SessionModeId) []acp.SessionConfigOption {
+	if len(opts) == 0 || modeID == "" {
+		return opts
+	}
+	val := acp.SessionConfigValueId(modeID)
+	for i, o := range opts {
+		if !isModeSelect(o.Select) {
+			continue
+		}
+		if o.Select.CurrentValue == val || !hasSelectValue(o.Select.Options, val) {
+			return opts
+		}
+		out := make([]acp.SessionConfigOption, len(opts))
+		copy(out, opts)
+		s := *o.Select
+		s.CurrentValue = val
+		out[i] = acp.SessionConfigOption{Select: &s}
+		return out
+	}
+	return opts
+}
+
 // syncMode updates modes.CurrentModeId from the mode select option in opts
 // so mode state stays aligned with config options after defaults apply.
 func syncMode(modes *acp.SessionModeState, opts []acp.SessionConfigOption) {
 	if modes == nil {
 		return
 	}
-	for _, o := range opts {
-		s := o.Select
-		if s == nil {
-			continue
-		}
-		if (s.Category != nil && *s.Category == acp.SessionConfigOptionCategoryMode) || s.Id == "mode" {
-			if s.CurrentValue != "" {
-				modes.CurrentModeId = acp.SessionModeId(s.CurrentValue)
-			}
-			return
-		}
+	if s := modeSelectOption(opts); s != nil && s.CurrentValue != "" {
+		modes.CurrentModeId = acp.SessionModeId(s.CurrentValue)
 	}
 }
 
@@ -943,11 +1095,11 @@ func overlayProfileOptions(opts []acp.SessionConfigOption, values map[string]str
 	return out
 }
 
-func hasSelectValue(opts acp.SessionConfigSelectOptions, want acp.SessionConfigValueId) bool {
+func findSelectOption(opts acp.SessionConfigSelectOptions, want acp.SessionConfigValueId) (acp.SessionConfigSelectOption, bool) {
 	if opts.Ungrouped != nil {
 		for _, c := range *opts.Ungrouped {
 			if c.Value == want {
-				return true
+				return c, true
 			}
 		}
 	}
@@ -955,12 +1107,17 @@ func hasSelectValue(opts acp.SessionConfigSelectOptions, want acp.SessionConfigV
 		for _, g := range *opts.Grouped {
 			for _, c := range g.Options {
 				if c.Value == want {
-					return true
+					return c, true
 				}
 			}
 		}
 	}
-	return false
+	return acp.SessionConfigSelectOption{}, false
+}
+
+func hasSelectValue(opts acp.SessionConfigSelectOptions, want acp.SessionConfigValueId) bool {
+	_, ok := findSelectOption(opts, want)
+	return ok
 }
 
 func (v *viewer) watch(context.Context, string, jsontext.Value) (any, *acp.RequestError) {

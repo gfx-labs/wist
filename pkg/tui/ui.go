@@ -447,6 +447,22 @@ func (u *UI) takePendingOptions() []acp.SetSessionConfigOptionRequest {
 	return p
 }
 
+// applyPendingOptions sends options picked while a session was being
+// created, after takePendingOptions already ran.
+func (u *UI) applyPendingOptions() {
+	if u.session == "" {
+		return
+	}
+	for _, req := range u.takePendingOptions() {
+		switch {
+		case req.ValueId != nil:
+			u.setOption(req.ValueId.ConfigId, req.ValueId.Value)
+		case req.Boolean != nil:
+			u.setBool(req.Boolean.ConfigId, req.Boolean.Value)
+		}
+	}
+}
+
 // adoptSession switches to a freshly created session and takes its
 // config options.
 func (u *UI) adoptSession(resp acp.NewSessionResponse) {
@@ -456,6 +472,7 @@ func (u *UI) adoptSession(resp acp.NewSessionResponse) {
 		u.modeID = string(resp.Modes.CurrentModeId)
 	}
 	u.applyPendingTitle()
+	u.applyPendingOptions()
 }
 
 func (u *UI) loadSession(id acp.SessionId) bool {
@@ -622,6 +639,7 @@ func (u *UI) applyUpdate(n acp.SessionNotification) {
 		u.commands = up.AvailableCommandsUpdate.AvailableCommands
 	case up.CurrentModeUpdate != nil:
 		u.modeID = string(up.CurrentModeUpdate.CurrentModeId)
+		u.syncModeOption(acp.SessionConfigValueId(up.CurrentModeUpdate.CurrentModeId))
 	case up.ConfigOptionUpdate != nil:
 		u.options = up.ConfigOptionUpdate.ConfigOptions
 	case up.SessionInfoUpdate != nil:
@@ -923,6 +941,33 @@ func (u *UI) modeOption() *acp.SessionConfigOptionSelect {
 	return u.option(func(id string, c acp.SessionConfigOptionCategory) bool {
 		return c == acp.SessionConfigOptionCategoryMode || id == "mode"
 	})
+}
+
+func (u *UI) syncModeOption(val acp.SessionConfigValueId) {
+	m := u.modeOption()
+	if m == nil || m.CurrentValue == val {
+		return
+	}
+	found := false
+	for _, c := range selectChoices(m) {
+		if c.Value == val {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return
+	}
+	for i, o := range u.options {
+		if o.Select == m {
+			cp := *m
+			cp.CurrentValue = val
+			opts := slices.Clone(u.options)
+			opts[i].Select = &cp
+			u.options = opts
+			return
+		}
+	}
 }
 
 func selectChoices(s *acp.SessionConfigOptionSelect) []acp.SessionConfigSelectOption {

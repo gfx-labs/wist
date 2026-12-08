@@ -32,19 +32,22 @@ func TestMain(m *testing.M) {
 // fakeAgent echoes each prompt after asking for permission, and replays a
 // session's prompts and answers on session/load.
 type fakeAgent struct {
-	conn      *acp.AgentSideConnection
-	cancelled chan acp.SessionId
-	mu        sync.Mutex
-	logs      map[acp.SessionId][]acp.SessionUpdate
-	opts      map[acp.SessionId][]acp.SessionConfigOption
-	n         int
+	conn        *acp.AgentSideConnection
+	cancelled   chan acp.SessionId
+	modeChanged chan struct{}
+	configMu    sync.Mutex
+	mu          sync.Mutex
+	logs        map[acp.SessionId][]acp.SessionUpdate
+	opts        map[acp.SessionId][]acp.SessionConfigOption
+	n           int
 }
 
 func runFakeAgent() {
 	a := &fakeAgent{
-		logs:      map[acp.SessionId][]acp.SessionUpdate{},
-		opts:      map[acp.SessionId][]acp.SessionConfigOption{},
-		cancelled: make(chan acp.SessionId, 1),
+		logs:        map[acp.SessionId][]acp.SessionUpdate{},
+		opts:        map[acp.SessionId][]acp.SessionConfigOption{},
+		cancelled:   make(chan acp.SessionId, 1),
+		modeChanged: make(chan struct{}, 1),
 	}
 	a.conn = acp.NewAgentSideConnection(a, os.Stdout, os.Stdin, nil)
 	_ = a.conn.Serve(context.Background())
@@ -88,6 +91,7 @@ func (a *fakeAgent) NewSession(context.Context, acp.NewSessionRequest) (acp.NewS
 			Options: acp.SessionConfigSelectOptions{Grouped: &acp.SessionConfigSelectOptionsGrouped{
 				{Group: "standard", Name: "Standard", Options: []acp.SessionConfigSelectOption{
 					{Value: "default", Name: "Default"},
+					{Value: "ask", Name: "Ask"},
 					{Value: "auto", Name: "Auto"},
 					{Value: "plan", Name: "Plan"},
 				}},
@@ -105,6 +109,7 @@ func (a *fakeAgent) NewSession(context.Context, acp.NewSessionRequest) (acp.NewS
 			CurrentModeId: "default",
 			AvailableModes: []acp.SessionMode{
 				{Id: "default", Name: "Default"},
+				{Id: "ask", Name: "Ask"},
 				{Id: "auto", Name: "Auto"},
 				{Id: "plan", Name: "Plan"},
 			},
@@ -134,6 +139,10 @@ func (a *fakeAgent) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (
 
 func (a *fakeAgent) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptResponse, error) {
 	text := p.Prompt[0].Text.Text
+	if text == "block config two perms" {
+		a.configMu.Lock()
+		defer a.configMu.Unlock()
+	}
 	title := "run " + text
 	if text == "wait for cancel" {
 		u := acp.SessionUpdate{ToolCall: &acp.SessionUpdateToolCall{ToolCallId: "t", Title: title}}
@@ -158,8 +167,38 @@ func (a *fakeAgent) Prompt(ctx context.Context, p acp.PromptRequest) (acp.Prompt
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
+	approved := perm.Outcome.Selected != nil
+	if text == "two perms" || text == "two perms gated" || text == "block config two perms" {
+		if text == "block config two perms" {
+			u := acp.SessionUpdate{ToolCall: &acp.SessionUpdateToolCall{ToolCallId: "s1", Title: "step1"}}
+			if err := a.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: p.SessionId, Update: u}); err != nil {
+				return acp.PromptResponse{}, err
+			}
+		}
+		if text == "two perms gated" {
+			u := acp.SessionUpdate{ToolCall: &acp.SessionUpdateToolCall{ToolCallId: "s1", Title: "after perm1"}}
+			if err := a.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: p.SessionId, Update: u}); err != nil {
+				return acp.PromptResponse{}, err
+			}
+			select {
+			case <-a.modeChanged:
+			case <-ctx.Done():
+				return acp.PromptResponse{}, ctx.Err()
+			}
+		}
+		title2 := "run2 " + text
+		perm2, err := a.conn.RequestPermission(ctx, acp.RequestPermissionRequest{
+			SessionId: p.SessionId,
+			ToolCall:  acp.ToolCallUpdate{ToolCallId: "t2", Title: &title2},
+			Options:   []acp.PermissionOption{{OptionId: "allow", Name: "Allow", Kind: acp.PermissionOptionKindAllowOnce}},
+		})
+		if err != nil {
+			return acp.PromptResponse{}, err
+		}
+		approved = approved && perm2.Outcome.Selected != nil
+	}
 	answer := "denied"
-	if perm.Outcome.Selected != nil {
+	if approved {
 		answer = "echo " + text
 	}
 	u := acp.SessionUpdate{AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{Content: acp.ContentBlock{Text: &acp.ContentBlockText{Text: answer}}}}
@@ -200,6 +239,8 @@ func (a *fakeAgent) ResumeSession(context.Context, acp.ResumeSessionRequest) (ac
 	return acp.ResumeSessionResponse{}, nil
 }
 func (a *fakeAgent) SetSessionConfigOption(_ context.Context, p acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var sid acp.SessionId
@@ -230,6 +271,12 @@ func (a *fakeAgent) SetSessionConfigOption(_ context.Context, p acp.SetSessionCo
 		}
 	}
 	a.opts[sid] = out
+	if p.ValueId != nil && p.ValueId.ConfigId == "mode" && p.ValueId.Value != "auto" {
+		select {
+		case a.modeChanged <- struct{}{}:
+		default:
+		}
+	}
 	return acp.SetSessionConfigOptionResponse{ConfigOptions: out}, nil
 }
 func (a *fakeAgent) SetSessionMode(context.Context, acp.SetSessionModeRequest) (acp.SetSessionModeResponse, error) {
@@ -240,12 +287,14 @@ func (a *fakeAgent) SetSessionMode(context.Context, acp.SetSessionModeRequest) (
 // requests with allow when answer is set, and never otherwise.
 type testViewer struct {
 	nopClient
-	conn   *acp.ClientSideConnection
-	answer bool
-	asked  chan acp.SessionId
-	agent  string // AgentInfo.Name from initialize
-	mu     sync.Mutex
-	texts  []string
+	conn          *acp.ClientSideConnection
+	answer        bool
+	permAllow     chan bool
+	permCancelled chan struct{}
+	asked         chan acp.SessionId
+	agent         string // AgentInfo.Name from initialize
+	mu            sync.Mutex
+	texts         []string
 }
 
 func (v *testViewer) SessionUpdate(_ context.Context, n acp.SessionNotification) error {
@@ -268,8 +317,27 @@ func (v *testViewer) SessionUpdate(_ context.Context, n acp.SessionNotification)
 
 func (v *testViewer) RequestPermission(ctx context.Context, _ acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	v.asked <- ""
+	if v.permAllow != nil {
+		select {
+		case allow := <-v.permAllow:
+			if allow {
+				return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected("allow")}, nil
+			}
+			return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeCancelled()}, nil
+		case <-ctx.Done():
+			select {
+			case v.permCancelled <- struct{}{}:
+			default:
+			}
+			return acp.RequestPermissionResponse{}, ctx.Err()
+		}
+	}
 	if !v.answer {
 		<-ctx.Done()
+		select {
+		case v.permCancelled <- struct{}{}:
+		default:
+		}
 		return acp.RequestPermissionResponse{}, ctx.Err()
 	}
 	return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected("allow")}, nil
@@ -376,7 +444,7 @@ func connectProfile(t *testing.T, socket, profile string, answer bool) *testView
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	v := &testViewer{answer: answer, asked: make(chan acp.SessionId, 4)}
+	v := &testViewer{answer: answer, asked: make(chan acp.SessionId, 4), permCancelled: make(chan struct{}, 4)}
 	v.conn = acp.NewClientSideConnection(v, c, c, nil)
 	go func() { _ = v.conn.Serve(t.Context()) }()
 	req := acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}
@@ -1165,7 +1233,9 @@ func TestShutdownRefusesActiveTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { _, _ = v.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("wait for cancel")}) }()
+	go func() {
+		_, _ = v.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("wait for cancel")})
+	}()
 	v.waitFor(t, "tool: run wait for cancel")
 
 	_, err = Request(ctx, socket, MethodShutdown, ShutdownRequest{})
@@ -1186,5 +1256,318 @@ func TestShutdownRefusesActiveTurn(t *testing.T) {
 			t.Fatal("daemon still listening after forced shutdown")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func setSelectOption(ctx context.Context, conn *acp.ClientSideConnection, sid acp.SessionId, key, value string) (acp.SetSessionConfigOptionResponse, error) {
+	return conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
+		ValueId: &acp.SetSessionConfigOptionValueId{
+			SessionId: sid,
+			ConfigId:  acp.SessionConfigId(key),
+			Value:     acp.SessionConfigValueId(value),
+		},
+	})
+}
+
+// TestMidTurnModeAutoApprovesPendingAndRemainder checks that switching to
+// mode=auto mid-turn resolves an already-pending permission (cancelling the
+// viewer's prompt), auto-approves subsequent permissions in the same turn,
+// and resets on the next turn so a turn starting in auto still prompts the
+// viewer when AutoApprove is false.
+func TestMidTurnModeAutoApprovesPendingAndRemainder(t *testing.T) {
+	dir := t.TempDir()
+	socket, stop := startDaemon(t, dir)
+	defer stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	v := connectViewer(t, socket, false)
+	v.permAllow = make(chan bool, 1)
+	ns, err := v.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	turnDone := make(chan error, 1)
+	go func() {
+		resp, err := v.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("two perms")})
+		if err == nil && resp.StopReason != acp.StopReasonEndTurn {
+			err = fmt.Errorf("stop reason = %s, want end_turn", resp.StopReason)
+		}
+		turnDone <- err
+	}()
+
+	select {
+	case <-v.asked:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for initial permission request")
+	}
+
+	if _, err := setSelectOption(ctx, v.conn, ns.SessionId, "mode", "auto"); err != nil {
+		t.Fatalf("set mode=auto: %v", err)
+	}
+	select {
+	case <-v.permCancelled:
+	case <-ctx.Done():
+		t.Fatal("pending viewer permission was not cancelled on mid-turn mode=auto")
+	}
+	if err := <-turnDone; err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	v.waitFor(t, "agent: echo two perms")
+	if len(v.asked) != 0 {
+		t.Fatalf("viewer was asked %d extra time(s) during auto-approved remainder of turn", len(v.asked))
+	}
+
+	// Next turn starts already in auto mode with AutoApprove=false: must still ask viewer.
+	nextDone := make(chan error, 1)
+	go func() {
+		resp, err := v.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("next turn")})
+		if err == nil && resp.StopReason != acp.StopReasonEndTurn {
+			err = fmt.Errorf("stop reason = %s, want end_turn", resp.StopReason)
+		}
+		nextDone <- err
+	}()
+	select {
+	case <-v.asked:
+	case <-ctx.Done():
+		t.Fatal("viewer was not asked on a new turn starting in auto with AutoApprove=false")
+	}
+	v.permAllow <- true
+	if err := <-nextDone; err != nil {
+		t.Fatalf("next turn: %v", err)
+	}
+	v.waitFor(t, "agent: echo two perms", "agent: echo next turn")
+}
+
+// TestMidTurnModeLeaveAutoResumesPrompting checks that switching away from
+// auto mid-turn disables turnAutoApprove so later permissions in the same turn
+// prompt the viewer again.
+func TestMidTurnModeLeaveAutoResumesPrompting(t *testing.T) {
+	dir := t.TempDir()
+	socket, stop := startDaemon(t, dir)
+	defer stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	v := connectViewer(t, socket, false)
+	v.permAllow = make(chan bool, 1)
+	ns, err := v.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	turnDone := make(chan error, 1)
+	go func() {
+		resp, err := v.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("two perms gated")})
+		if err == nil && resp.StopReason != acp.StopReasonEndTurn {
+			err = fmt.Errorf("stop reason = %s, want end_turn", resp.StopReason)
+		}
+		turnDone <- err
+	}()
+
+	select {
+	case <-v.asked:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for perm1")
+	}
+	if _, err := setSelectOption(ctx, v.conn, ns.SessionId, "mode", "auto"); err != nil {
+		t.Fatalf("set mode=auto: %v", err)
+	}
+	select {
+	case <-v.permCancelled:
+	case <-ctx.Done():
+		t.Fatal("perm1 was not cancelled after switching to auto")
+	}
+	v.waitFor(t, "tool: after perm1")
+
+	if _, err := setSelectOption(ctx, v.conn, ns.SessionId, "mode", "ask"); err != nil {
+		t.Fatalf("set mode=ask: %v", err)
+	}
+	select {
+	case <-v.asked:
+	case <-ctx.Done():
+		t.Fatal("viewer was not prompted for perm2 after switching back to ask mid-turn")
+	}
+	v.permAllow <- true
+	if err := <-turnDone; err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	v.waitFor(t, "tool: after perm1", "agent: echo two perms gated")
+}
+
+// TestUnrelatedConfigChangeInAutoDoesNotApprovePending checks that changing an
+// unrelated option (model) mid-turn while already in auto does not auto-approve
+// a pending permission request.
+func TestUnrelatedConfigChangeInAutoDoesNotApprovePending(t *testing.T) {
+	dir := t.TempDir()
+	socket, update, stop := startDaemonProfiles(t, dir)
+	defer stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	update("one", func(p *agent.Profile) {
+		p.SessionOptions = map[string]string{"mode": "auto"}
+	})
+
+	v := connectViewer(t, socket, false)
+	v.permAllow = make(chan bool, 1)
+	ns, err := v.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := selectOptionValue(ns.ConfigOptions, "mode"); got != "auto" {
+		t.Fatalf("initial mode = %q, want auto", got)
+	}
+
+	turnDone := make(chan error, 1)
+	go func() {
+		resp, err := v.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("hold")})
+		if err == nil && resp.StopReason != acp.StopReasonEndTurn {
+			err = fmt.Errorf("stop reason = %s, want end_turn", resp.StopReason)
+		}
+		turnDone <- err
+	}()
+
+	select {
+	case <-v.asked:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for permission request")
+	}
+
+	if _, err := setSelectOption(ctx, v.conn, ns.SessionId, "model", "big"); err != nil {
+		t.Fatalf("set model=big: %v", err)
+	}
+
+	select {
+	case <-v.permCancelled:
+		t.Fatal("changing model while already in auto unexpectedly auto-approved pending permission")
+	case err := <-turnDone:
+		t.Fatalf("turn unexpectedly finished after unrelated model change: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	v.permAllow <- true
+	if err := <-turnDone; err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	v.waitFor(t, "agent: echo hold")
+}
+
+// TestMidTurnSetSessionModeAutoSyncsConfigAndModes checks that switching to
+// auto via legacy SetSessionMode mid-turn resolves a pending permission and
+// keeps both Modes and ConfigOptions in sync for subsequent viewers.
+func TestMidTurnSetSessionModeAutoSyncsConfigAndModes(t *testing.T) {
+	dir := t.TempDir()
+	socket, stop := startDaemon(t, dir)
+	defer stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	v := connectViewer(t, socket, false)
+	ns, err := v.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	turnDone := make(chan error, 1)
+	go func() {
+		resp, err := v.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("via legacy mode")})
+		if err == nil && resp.StopReason != acp.StopReasonEndTurn {
+			err = fmt.Errorf("stop reason = %s, want end_turn", resp.StopReason)
+		}
+		turnDone <- err
+	}()
+
+	select {
+	case <-v.asked:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for permission request")
+	}
+
+	if _, err := v.conn.SetSessionMode(ctx, acp.SetSessionModeRequest{SessionId: ns.SessionId, ModeId: "auto"}); err != nil {
+		t.Fatalf("SetSessionMode(auto): %v", err)
+	}
+	select {
+	case <-v.permCancelled:
+	case <-ctx.Done():
+		t.Fatal("pending permission was not cancelled on SetSessionMode(auto)")
+	}
+	if err := <-turnDone; err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	v.waitFor(t, "agent: echo via legacy mode")
+
+	v2 := connectViewer(t, socket, true)
+	ls, err := v2.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: ns.SessionId, Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ls.Modes == nil || ls.Modes.CurrentModeId != "auto" {
+		t.Fatalf("LoadSession modes = %+v, want CurrentModeId=auto", ls.Modes)
+	}
+	if got := selectOptionValue(ls.ConfigOptions, "mode"); got != "auto" {
+		t.Fatalf("LoadSession config mode = %q, want auto", got)
+	}
+}
+
+// TestMidTurnModeAutoUnblocksWhenAgentQueuesConfigOption checks that switching
+// to mode=auto mid-turn immediately approves pending and subsequent permissions
+// in the turn even when the upstream agent blocks SetSessionConfigOption behind
+// the in-flight Prompt.
+func TestMidTurnModeAutoUnblocksWhenAgentQueuesConfigOption(t *testing.T) {
+	dir := t.TempDir()
+	socket, stop := startDaemon(t, dir)
+	defer stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	v := connectViewer(t, socket, false)
+	ns, err := v.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	turnDone := make(chan error, 1)
+	go func() {
+		resp, err := v.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("block config two perms")})
+		if err == nil && resp.StopReason != acp.StopReasonEndTurn {
+			err = fmt.Errorf("stop reason = %s, want end_turn", resp.StopReason)
+		}
+		turnDone <- err
+	}()
+
+	select {
+	case <-v.asked:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for perm1")
+	}
+
+	if _, err := setSelectOption(ctx, v.conn, ns.SessionId, "mode", "auto"); err != nil {
+		t.Fatalf("set mode=auto: %v", err)
+	}
+	select {
+	case <-v.permCancelled:
+	case <-ctx.Done():
+		t.Fatal("perm1 was not cancelled when upstream queued SetSessionConfigOption")
+	}
+	if err := <-turnDone; err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	v.waitFor(t, "tool: step1", "agent: echo block config two perms")
+	if len(v.asked) != 0 {
+		t.Fatalf("viewer was asked %d extra time(s) during queued-config turn", len(v.asked))
+	}
+
+	v2 := connectViewer(t, socket, true)
+	ls, err := v2.conn.LoadSession(ctx, acp.LoadSessionRequest{SessionId: ns.SessionId, Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ls.Modes == nil || ls.Modes.CurrentModeId != "auto" {
+		t.Fatalf("LoadSession modes = %+v, want CurrentModeId=auto", ls.Modes)
+	}
+	if got := selectOptionValue(ls.ConfigOptions, "mode"); got != "auto" {
+		t.Fatalf("LoadSession config mode = %q, want auto", got)
 	}
 }

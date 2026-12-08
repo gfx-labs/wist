@@ -70,11 +70,13 @@ type session struct {
 	profile string
 	// up is the agent connection the session is loaded in; a session is
 	// live only while up is its profile's current upstream.
-	up      *upstream
-	config  []acp.SessionConfigOption
-	modes   *acp.SessionModeState
-	busy    bool
-	deleted bool // set under d.mu once upstream delete succeeds
+	up              *upstream
+	config          []acp.SessionConfigOption
+	modes           *acp.SessionModeState
+	busy            bool
+	turnAutoApprove bool
+	modeGen         uint64
+	deleted         bool // set under d.mu once upstream delete succeeds
 	// upstreamDeleted remembers that the agent already deleted the session
 	// so a retried DeleteSession after a local SQLite failure skips the RPC.
 	upstreamDeleted bool
@@ -440,10 +442,12 @@ func (d *Daemon) recordLocked(s *session, u acp.SessionUpdate) {
 	switch {
 	case u.ConfigOptionUpdate != nil:
 		s.config = u.ConfigOptionUpdate.ConfigOptions
+		syncMode(s.modes, s.config)
 	case u.CurrentModeUpdate != nil:
 		if s.modes != nil {
 			s.modes.CurrentModeId = u.CurrentModeUpdate.CurrentModeId
 		}
+		s.config = syncConfigMode(s.config, u.CurrentModeUpdate.CurrentModeId)
 	}
 	if err := d.store.Append(d.ctx, s.id, u); err != nil {
 		d.log.Warn("store update", "session", s.id, "err", err)
@@ -541,7 +545,11 @@ func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 		s.replay = append(s.replay, n.Update)
 		return nil
 	}
+	wasAuto := isAutoMode(s.config, s.modes)
 	d.recordLocked(s, n.Update)
+	if n.Update.ConfigOptionUpdate != nil || n.Update.CurrentModeUpdate != nil {
+		d.syncTurnAutoApproveLocked(s, wasAuto)
+	}
 	d.broadcastLocked(s, nil, n.Update)
 	if n.Update.SessionInfoUpdate != nil {
 		d.changedLocked(s)
@@ -597,11 +605,39 @@ func autoAnswer(req acp.RequestPermissionRequest) (acp.PermissionOptionId, bool)
 	return "", false
 }
 
+// autoApprovePendingLocked approves any pending permission requests on s
+// that offer an allow option. d.mu must be held.
+func autoApprovePendingLocked(s *session) {
+	for p := range s.perms {
+		if id, ok := autoAnswer(p.req); ok {
+			select {
+			case p.answer <- acp.NewRequestPermissionOutcomeSelected(id):
+			default:
+			}
+		}
+	}
+}
+
+// syncTurnAutoApproveLocked updates s.turnAutoApprove after a mode change.
+// Moving into auto mid-turn enables turn-scoped auto-approval and resolves
+// pending permission requests; leaving auto disables it. d.mu must be held.
+func (d *Daemon) syncTurnAutoApproveLocked(s *session, wasAuto bool) {
+	nowAuto := isAutoMode(s.config, s.modes)
+	if !nowAuto {
+		s.turnAutoApprove = false
+		return
+	}
+	if !wasAuto && (s.busy || len(s.perms) > 0) {
+		s.turnAutoApprove = true
+		autoApprovePendingLocked(s)
+	}
+}
+
 func (c *client) RequestPermission(ctx context.Context, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	d := c.d
 	if d.currentProfile(c.up).AutoApprove {
 		if id, ok := autoAnswer(req); ok {
-			return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{Selected: &acp.RequestPermissionOutcomeSelected{OptionId: id}}}, nil
+			return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(id)}, nil
 		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -609,6 +645,12 @@ func (c *client) RequestPermission(ctx context.Context, req acp.RequestPermissio
 	p := &permission{req: req, ctx: ctx, answer: make(chan acp.RequestPermissionOutcome, 1)}
 	d.mu.Lock()
 	s := d.sessionLocked(req.SessionId, "")
+	if s.turnAutoApprove {
+		if id, ok := autoAnswer(req); ok {
+			d.mu.Unlock()
+			return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(id)}, nil
+		}
+	}
 	s.perms[p] = struct{}{}
 	for v := range s.viewers {
 		go p.ask(v)

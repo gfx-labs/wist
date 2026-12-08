@@ -373,7 +373,7 @@ func (u *UI) handleKey(ev *tcell.EventKey) {
 	if u.renderKey(ev) {
 		return
 	}
-	if len(u.perms) > 0 && u.permKey(ev) {
+	if len(u.perms) > 0 && len(u.ed.Buf) == 0 && u.permKey(ev) {
 		return
 	}
 
@@ -671,7 +671,7 @@ func (u *UI) localCommand(text string) bool {
 		case m == nil:
 			u.noOption("mode")
 		case arg != "":
-			u.setOption(m.Id, acp.SessionConfigValueId(arg))
+			u.setOption(m.Id, matchOptionValue(m, arg))
 		default:
 			u.pickOption(m)
 		}
@@ -784,6 +784,26 @@ func (u *UI) localCommand(text string) bool {
 		u.errorf("unknown command /%s (try /help)", name)
 	}
 	return true
+}
+
+func matchOptionValue(s *acp.SessionConfigOptionSelect, arg string) acp.SessionConfigValueId {
+	choices := selectChoices(s)
+	for _, c := range choices {
+		if string(c.Value) == arg {
+			return c.Value
+		}
+	}
+	for _, c := range choices {
+		if strings.EqualFold(string(c.Value), arg) {
+			return c.Value
+		}
+	}
+	for _, c := range choices {
+		if strings.EqualFold(c.Name, arg) {
+			return c.Value
+		}
+	}
+	return acp.SessionConfigValueId(arg)
 }
 
 func (u *UI) sessionInfo() string {
