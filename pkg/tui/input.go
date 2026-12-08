@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
@@ -195,12 +197,30 @@ func (u *UI) updateCompletion() {
 	}
 	buf := u.ed.Buf[:u.ed.Cur]
 	start := len(buf)
-	for start > 0 && buf[start-1] != ' ' && buf[start-1] != '\n' {
+	for start > 0 && !unicode.IsSpace(buf[start-1]) {
 		start--
 	}
 	tok := string(buf[start:])
 	switch {
 	case strings.HasPrefix(tok, "/") && start == 0:
+		end := u.ed.Cur
+		for end < len(u.ed.Buf) && !unicode.IsSpace(u.ed.Buf[end]) {
+			end++
+		}
+		full := string(u.ed.Buf[start:end])
+		if len(full) > 1 && isSlashPath(full[1:]) {
+			fullQ := strings.ToLower(full[1:])
+			hasAgentMatch := false
+			for _, c := range u.commands {
+				if strings.HasPrefix(strings.ToLower(c.Name), fullQ) {
+					hasAgentMatch = true
+					break
+				}
+			}
+			if !hasAgentMatch {
+				break
+			}
+		}
 		q := strings.ToLower(tok[1:])
 		var items []pickItem
 		seen := map[string]bool{}
@@ -402,7 +422,7 @@ func (u *UI) handleKey(ev *tcell.EventKey) {
 			if mod == 0 {
 				// Enter on a /command runs it straight away.
 				u.acceptCompletion()
-				if t := strings.TrimSpace(u.ed.Text()); strings.HasPrefix(t, "/") && !strings.Contains(t, " ") {
+				if t := strings.TrimSpace(u.ed.Text()); strings.HasPrefix(t, "/") && !strings.ContainsFunc(t, unicode.IsSpace) {
 					u.ed.Clear()
 					u.submit(t)
 					return
@@ -621,11 +641,41 @@ func (u *UI) permKey(ev *tcell.EventKey) bool {
 
 // --- slash commands -----------------------------------------------------
 
+// splitSlash splits a leading-slash input into its first whitespace-delimited
+// token (without the leading "/") and the trimmed remainder.
+func splitSlash(text string) (name, arg string, ok bool) {
+	rest, ok := strings.CutPrefix(text, "/")
+	if !ok {
+		return "", "", false
+	}
+	if i := strings.IndexFunc(rest, unicode.IsSpace); i >= 0 {
+		return rest[:i], strings.TrimSpace(rest[i:]), true
+	}
+	return rest, "", true
+}
+
+// isSlashPath reports whether a leading-slash token (without the leading "/")
+// looks like a filesystem path or non-command slash prefix rather than a slash
+// command name.
+func isSlashPath(name string) bool {
+	if name == "" || strings.Contains(name, "/") {
+		return true
+	}
+	if p := strings.TrimRight(name, ".,:;!?)]}\"'"); p != "" {
+		if _, err := os.Lstat("/" + p); err == nil || errors.Is(err, fs.ErrPermission) {
+			return true
+		}
+	}
+	return false
+}
+
 // localCommand runs a client side command. It reports false for commands
-// the agent should receive.
+// or normal messages (such as filepaths) the agent should receive.
 func (u *UI) localCommand(text string) bool {
-	name, arg, _ := strings.Cut(strings.TrimPrefix(text, "/"), " ")
-	arg = strings.TrimSpace(arg)
+	name, arg, ok := splitSlash(text)
+	if !ok {
+		return false
+	}
 	switch name {
 	case "help", "?":
 		u.addBlock(&block{kind: kindAgent, text: helpText(u)})
@@ -778,7 +828,7 @@ func (u *UI) localCommand(text string) bool {
 				return false
 			}
 		}
-		if name == "compact" {
+		if name == "compact" || isSlashPath(name) {
 			return false
 		}
 		u.errorf("unknown command /%s (try /help)", name)
