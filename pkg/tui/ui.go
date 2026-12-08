@@ -18,7 +18,6 @@ import (
 	"github.com/gfx-labs/wist/pkg/daemon"
 	"github.com/gfx-labs/wist/pkg/editor"
 	"github.com/gfx-labs/wist/pkg/render"
-	"github.com/gfx-labs/wist/pkg/sessions"
 )
 
 // UI owns all state. Only the loop goroutine touches it; other goroutines
@@ -102,11 +101,13 @@ type UI struct {
 	filesLoading bool
 
 	// overlays
-	picker  *picker
-	perms   []*permission
-	ctrlC   time.Time
-	flash   string
-	flashAt time.Time
+	picker       *picker
+	sp           *sessionPicker
+	sessionCache []sessionEntry
+	perms        []*permission
+	ctrlC        time.Time
+	flash        string
+	flashAt      time.Time
 
 	expandAll    bool
 	showThinking bool
@@ -244,7 +245,8 @@ func (u *UI) loop() error {
 		case <-frame.C:
 			framePending = false
 		case <-u.tick.C:
-			if !u.busy && len(u.perms) == 0 && u.flash == "" {
+			spRedraw := u.sp != nil && u.sp.tick(time.Now())
+			if !u.busy && len(u.perms) == 0 && u.flash == "" && !spRedraw {
 				continue
 			}
 			if u.flash != "" && time.Since(u.flashAt) > 3*time.Second {
@@ -817,6 +819,7 @@ func (u *UI) promptBlocks(text string) []acp.ContentBlock {
 // session while a turn runs there, such as after /reload, did not send that
 // prompt: it shows the turn as running until the daemon reports it done.
 func (u *UI) sessionChanged(s daemon.StoredSession) {
+	u.spUpdateLive(s)
 	if acp.SessionId(s.ID) != u.session {
 		return
 	}
@@ -1126,139 +1129,9 @@ func (u *UI) pickConfig() {
 	})
 }
 
-func (u *UI) pickSession() {
-	if !u.init.AgentCapabilities.LoadSession {
-		u.info("the agent cannot load sessions")
-		return
-	}
-	if u.init.AgentCapabilities.SessionCapabilities.List == nil {
-		u.info("the agent cannot list sessions. Use /resume <session-id> instead")
-		return
-	}
-	cwd := u.opts.Cwd
-	go func() {
-		all, err := sessions.ListAll(u.ctx, u.conn.ListSessions, acp.ListSessionsRequest{Cwd: &cwd})
-		switch {
-		case err != nil:
-			u.post(func(u *UI) { u.errorf("list sessions: %v", agent.AuthError(err, u.init)) })
-		case len(all) == 0:
-			u.post(func(u *UI) { u.notify("no stored sessions for " + cwd) })
-		default:
-			u.showSessions("resume session", all, false)
-		}
-	}()
-}
-
-// showSessions opens the session picker on list, newest first, showing
-// each session's directory when withCwd is set. It runs off the UI
-// goroutine because it asks the daemon which sessions are attached.
-func (u *UI) showSessions(title string, list []acp.SessionInfo, withCwd bool) {
-	attached := u.daemonSessions(u.ctx)
-	u.post(func(u *UI) {
-		var items []pickItem
-		byID := map[string]acp.SessionInfo{}
-		slices.SortStableFunc(list, func(a, b acp.SessionInfo) int {
-			return sessions.CompareUpdatedAt(a.UpdatedAt, b.UpdatedAt)
-		})
-		for _, s := range list {
-			byID[string(s.SessionId)] = s
-			label := string(s.SessionId)
-			if s.Title != nil && *s.Title != "" {
-				label = *s.Title
-			}
-			var parts []string
-			if withCwd {
-				parts = append(parts, homeRel(s.Cwd))
-			}
-			if s.UpdatedAt != nil {
-				if t, err := time.Parse(time.RFC3339Nano, *s.UpdatedAt); err == nil {
-					parts = append(parts, ago(t))
-				}
-			}
-			if n := attached[s.SessionId]; n > 1 {
-				parts = append(parts, fmt.Sprintf("connected · %d viewers", n))
-			} else if n == 1 {
-				parts = append(parts, "connected")
-			}
-			items = append(items, pickItem{label: label, detail: strings.Join(parts, " · "), value: string(s.SessionId), current: s.SessionId == u.session})
-		}
-		caps := u.init.AgentCapabilities.SessionCapabilities
-		for _, hint := range []struct {
-			ok    bool
-			label string
-		}{{caps.Delete != nil, "ctrl+d delete"}, {caps.Archive != nil, "ctrl+a archive"}, {caps.Title != nil, "ctrl+r rename"}} {
-			if hint.ok {
-				title += " · " + hint.label
-			}
-		}
-		u.openPicker(title, items, 0, func(it pickItem) {
-			if u.busy {
-				u.notify("wait for the turn to end first")
-				return
-			}
-			go u.attachSession(byID[it.value])
-		})
-		u.picker.keys = func(ev *tcell.EventKey, it pickItem) bool {
-			id := acp.SessionId(it.value)
-			switch ev.Key() {
-			case tcell.KeyCtrlD:
-				u.picker = nil
-				u.confirmDelete(id, it.label)
-			case tcell.KeyCtrlA:
-				u.picker = nil
-				u.archiveSession(id)
-			case tcell.KeyCtrlR:
-				u.picker = nil
-				if caps.Title == nil {
-					u.info("this agent does not support setting session titles")
-				} else {
-					u.ed.Set("/rename --id " + it.value + " ")
-				}
-			default:
-				return false
-			}
-			return true
-		}
-	})
-}
-
-// daemonSessions returns the viewer count of every session the daemon
-// holds, so the picker can mark the sessions another window is attached to.
-// A daemon that does not answer yields an empty map.
-func (u *UI) daemonSessions(ctx context.Context) map[acp.SessionId]int {
-	raw, err := u.conn.SendExtensionRequest(ctx, daemon.MethodSessions, map[string]any{})
-	if err != nil {
-		return nil
-	}
-	var resp struct {
-		Sessions []daemon.StoredSession `json:"sessions"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil
-	}
-	out := make(map[acp.SessionId]int, len(resp.Sessions))
-	for _, s := range resp.Sessions {
-		out[acp.SessionId(s.ID)] = s.Viewers
-	}
-	return out
-}
-
 func deref(s *string) string {
 	if s == nil {
 		return ""
 	}
 	return *s
-}
-
-func ago(t time.Time) string {
-	d := time.Since(t)
-	switch {
-	case d < time.Minute:
-		return "just now"
-	case d < time.Hour:
-		return fmt.Sprintf("%dm ago", int(d.Minutes()))
-	case d < 48*time.Hour:
-		return fmt.Sprintf("%dh ago", int(d.Hours()))
-	}
-	return t.Format("2006-01-02")
 }

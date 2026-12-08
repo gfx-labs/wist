@@ -1571,3 +1571,76 @@ func TestMidTurnModeAutoUnblocksWhenAgentQueuesConfigOption(t *testing.T) {
 		t.Fatalf("LoadSession config mode = %q, want auto", got)
 	}
 }
+
+func TestPreviewRPC(t *testing.T) {
+	dir := t.TempDir()
+	socket, stop := startDaemon(t, dir)
+	defer stop()
+	ctx := t.Context()
+
+	v := connectViewer(t, socket, true)
+	ns, err := v.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := ns.SessionId
+	for _, msg := range []string{"first question", "second question"} {
+		if _, err := v.conn.Prompt(ctx, acp.PromptRequest{SessionId: sid, Prompt: prompt(msg)}); err != nil {
+			t.Fatal(err)
+		}
+		<-v.asked
+	}
+
+	// Empty sessionId must be rejected with invalid params.
+	if _, err := Request(ctx, socket, MethodPreview, PreviewRequest{}); err == nil {
+		t.Fatal("expected error for empty sessionId")
+	}
+
+	// Trailing 2 events returned in chronological order with total = 4.
+	raw, err := Request(ctx, socket, MethodPreview, PreviewRequest{SessionID: sid, Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var preview PreviewResponse
+	if err := json.Unmarshal(raw, &preview); err != nil {
+		t.Fatal(err)
+	}
+	if preview.Total != 4 || len(preview.Events) != 2 {
+		t.Fatalf("preview = total:%d len:%d; want total:4 len:2", preview.Total, len(preview.Events))
+	}
+	if got := []string{updateText(preview.Events[0]), updateText(preview.Events[1])}; !reflect.DeepEqual(got, []string{"user:second question", "agent:echo second question"}) {
+		t.Fatalf("preview events = %v", got)
+	}
+
+	// Unknown session returns empty slice and total 0.
+	raw, err = Request(ctx, socket, MethodPreview, PreviewRequest{SessionID: "no-such-session"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var empty PreviewResponse
+	if err := json.Unmarshal(raw, &empty); err != nil {
+		t.Fatal(err)
+	}
+	if empty.Total != 0 || empty.Events == nil || len(empty.Events) != 0 {
+		t.Fatalf("unknown session preview = %+v", empty)
+	}
+
+	// MethodSessions exposes FirstPrompt, LastMessage, and MessageCount.
+	raw, err = Request(ctx, socket, MethodSessions, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed struct {
+		Sessions []StoredSession `json:"sessions"`
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Sessions) != 1 {
+		t.Fatalf("sessions = %+v", listed.Sessions)
+	}
+	s := listed.Sessions[0]
+	if s.FirstPrompt != "first question" || s.LastMessage != "echo second question" || s.MessageCount != 4 {
+		t.Fatalf("session snippets = %+v", s)
+	}
+}

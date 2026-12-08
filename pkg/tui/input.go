@@ -353,6 +353,10 @@ func (u *UI) handleEvent(ev tcell.Event) {
 			u.finishPaste()
 		}
 	case *tcell.EventMouse:
+		if u.sp != nil {
+			u.sessionPickerMouse(ev)
+			return
+		}
 		if u.renderMouse(ev) {
 			return
 		}
@@ -377,6 +381,10 @@ func (u *UI) handleKey(ev *tcell.EventKey) {
 		case tcell.KeyTab:
 			u.pasteBuf.WriteString("    ")
 		}
+		return
+	}
+	if u.sp != nil {
+		u.sessionPickerKey(ev)
 		return
 	}
 	if ev.Key() == tcell.KeyBackspace || ev.Key() == tcell.KeyBackspace2 {
@@ -691,7 +699,7 @@ func (u *UI) localCommand(text string) bool {
 			return true
 		}
 		go u.newSession()
-	case "resume", "sessions", "load":
+	case "resume", "load":
 		if !u.init.AgentCapabilities.LoadSession {
 			u.info("the agent cannot load sessions")
 			return true
@@ -702,6 +710,16 @@ func (u *UI) localCommand(text string) bool {
 				return true
 			}
 			go u.resumeRef(arg, u.init)
+		} else {
+			u.pickSession()
+		}
+	case "sessions":
+		if !u.init.AgentCapabilities.LoadSession {
+			u.info("the agent cannot load sessions")
+			return true
+		}
+		if arg != "" {
+			u.openSessionPicker(arg, scopeAll, true, nil)
 		} else {
 			u.pickSession()
 		}
@@ -926,6 +944,10 @@ func homeRel(p string) string {
 func (u *UI) finishPaste() {
 	text := u.pasteBuf.String()
 	u.pasteBuf.Reset()
+	if u.sp != nil {
+		u.sessionPickerPaste(text)
+		return
+	}
 	if p := pastedImagePath(text, u.opts.Cwd); p != "" && u.imagesOK {
 		if a, err := imageFile(p); err == nil {
 			u.attach(a)

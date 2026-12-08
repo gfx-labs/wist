@@ -481,6 +481,7 @@ func (d *Daemon) serve(c net.Conn) {
 	for method, h := range map[string]acp.MethodHandler{
 		MethodSessions: v.listStored,
 		MethodSearch:   v.search,
+		MethodPreview:  v.preview,
 		MethodReload:   v.reload,
 		MethodShutdown: v.stopDaemon,
 		MethodWatch:    v.watch,

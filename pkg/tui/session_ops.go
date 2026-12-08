@@ -164,7 +164,9 @@ func (u *UI) resumeRef(ref string, init acp.InitializeResponse) bool {
 	case len(found) == 1:
 		return u.attachSession(found[0])
 	default:
-		u.showSessions(fmt.Sprintf("%d sessions match %q", len(found), ref), found, true)
+		u.post(func(u *UI) {
+			u.openSessionPicker(ref, scopeAll, true, all)
+		})
 		return false
 	}
 }

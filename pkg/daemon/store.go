@@ -9,8 +9,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	acp "github.com/gfx-labs/go-acp"
 	_ "modernc.org/sqlite"
@@ -22,7 +25,10 @@ CREATE TABLE IF NOT EXISTS sessions (
 	cwd TEXT NOT NULL,
 	title TEXT NOT NULL DEFAULT '',
 	updated_at INTEGER NOT NULL,
-	profile TEXT NOT NULL DEFAULT ''
+	profile TEXT NOT NULL DEFAULT '',
+	first_prompt TEXT NOT NULL DEFAULT '',
+	last_message TEXT NOT NULL DEFAULT '',
+	msg_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS events (
 	session TEXT NOT NULL,
@@ -36,6 +42,12 @@ CREATE TABLE IF NOT EXISTS profile_options (
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS messages USING fts5(session UNINDEXED, kind UNINDEXED, text);
 `
+
+const (
+	maxSnippetRunes     = 240
+	defaultPreviewLimit = 200
+	maxPreviewLimit     = 500
+)
 
 // Store is the daemon's SQLite database: the sessions it has seen, the
 // session/update stream of each one for replay, and a full text index of
@@ -75,9 +87,19 @@ func OpenStore(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
-	// Databases from before profiles lack the column; their sessions have
-	// no profile and load in whichever profile asks first.
-	if _, err := db.Exec(`ALTER TABLE sessions ADD COLUMN profile TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+	// Databases from older versions may lack newer columns.
+	for _, stmt := range []string{
+		`ALTER TABLE sessions ADD COLUMN profile TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE sessions ADD COLUMN first_prompt TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE sessions ADD COLUMN last_message TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE sessions ADD COLUMN msg_count INTEGER NOT NULL DEFAULT 0`,
+	} {
+		if _, err := db.Exec(stmt); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			_ = db.Close()
+			return nil, fmt.Errorf("open %s: %w", path, err)
+		}
+	}
+	if err := backfillSessionSnippets(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
@@ -85,16 +107,121 @@ func OpenStore(path string) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
+func backfillSessionSnippets(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.Query(`SELECT m.session, m.kind, m.text
+		FROM messages m
+		JOIN sessions s ON s.id = m.session
+		WHERE s.msg_count = 0
+		ORDER BY m.rowid`)
+	if err != nil {
+		return err
+	}
+	type stats struct {
+		firstPrompt string
+		lastMessage string
+		count       int
+	}
+	bySession := map[string]stats{}
+	for rows.Next() {
+		var sid, kind, text string
+		if err := rows.Scan(&sid, &kind, &text); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		snip := compactSnippet(text, maxSnippetRunes)
+		if snip == "" {
+			continue
+		}
+		st := bySession[sid]
+		if st.firstPrompt == "" && kind == "user" {
+			st.firstPrompt = snip
+		}
+		st.lastMessage = snip
+		st.count++
+		bySession[sid] = st
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if len(bySession) == 0 {
+		return nil
+	}
+	stmt, err := tx.Prepare(`UPDATE sessions
+		SET first_prompt = CASE WHEN first_prompt = '' THEN ? ELSE first_prompt END,
+			last_message = ?,
+			msg_count = ?
+		WHERE id = ?`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
+	for sid, st := range bySession {
+		if _, err := stmt.Exec(st.firstPrompt, st.lastMessage, st.count, sid); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// compactSnippet collapses runs of whitespace/newlines to single spaces,
+// trims surrounding whitespace, and truncates cleanly to maxRunes.
+func compactSnippet(text string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	var b strings.Builder
+	count := 0
+	inSpace := true
+	needSpace := false
+	for _, r := range text {
+		if unicode.IsSpace(r) {
+			if !inSpace {
+				needSpace = true
+				inSpace = true
+			}
+			continue
+		}
+		if needSpace {
+			if count+1 >= maxRunes {
+				break
+			}
+			b.WriteByte(' ')
+			count++
+			needSpace = false
+		}
+		if count >= maxRunes {
+			break
+		}
+		b.WriteRune(r)
+		count++
+		inSpace = false
+	}
+	return b.String()
+}
+
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
 // SessionRow is one stored session.
 type SessionRow struct {
-	ID        string `json:"id"`
-	Cwd       string `json:"cwd"`
-	Title     string `json:"title"`
-	UpdatedAt int64  `json:"updatedAt"`
-	Profile   string `json:"profile"`
+	ID           string `json:"id"`
+	Cwd          string `json:"cwd"`
+	Title        string `json:"title"`
+	UpdatedAt    int64  `json:"updatedAt"`
+	Profile      string `json:"profile"`
+	FirstPrompt  string `json:"firstPrompt,omitempty"`
+	LastMessage  string `json:"lastMessage,omitempty"`
+	MessageCount int    `json:"messageCount,omitempty"`
 }
 
 // Touch records a session's working directory and profile and marks it
@@ -106,12 +233,15 @@ func (s *Store) Touch(ctx context.Context, id acp.SessionId, cwd, profile string
 	return err
 }
 
-// Remember records a session reported by the agent's session/list
-// without changing a newer local record.
-func (s *Store) Remember(ctx context.Context, info acp.SessionInfo, profile string) error {
-	at := time.Now().UnixMilli()
+const rememberSQL = `INSERT INTO sessions (id, cwd, title, updated_at, profile) VALUES (?, ?, ?, ?, ?)
+	ON CONFLICT (id) DO UPDATE SET cwd = excluded.cwd, profile = excluded.profile,
+		title = CASE WHEN excluded.title != '' THEN excluded.title ELSE sessions.title END,
+		updated_at = max(sessions.updated_at, excluded.updated_at)`
+
+func rememberArgs(info acp.SessionInfo, profile string, now int64) (string, string, string, int64, string) {
+	at := now
 	if info.UpdatedAt != nil {
-		if t, err := time.Parse(time.RFC3339, *info.UpdatedAt); err == nil {
+		if t, err := time.Parse(time.RFC3339Nano, *info.UpdatedAt); err == nil {
 			at = t.UnixMilli()
 		}
 	}
@@ -119,12 +249,41 @@ func (s *Store) Remember(ctx context.Context, info acp.SessionInfo, profile stri
 	if info.Title != nil {
 		title = *info.Title
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (id, cwd, title, updated_at, profile) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT (id) DO UPDATE SET cwd = excluded.cwd, profile = excluded.profile,
-			title = CASE WHEN excluded.title != '' THEN excluded.title ELSE sessions.title END,
-			updated_at = max(sessions.updated_at, excluded.updated_at)`,
-		string(info.SessionId), info.Cwd, title, at, profile)
+	return string(info.SessionId), info.Cwd, title, at, profile
+}
+
+// Remember records a session reported by the agent's session/list
+// without changing a newer local record.
+func (s *Store) Remember(ctx context.Context, info acp.SessionInfo, profile string) error {
+	id, cwd, title, at, prof := rememberArgs(info, profile, time.Now().UnixMilli())
+	_, err := s.db.ExecContext(ctx, rememberSQL, id, cwd, title, at, prof)
 	return err
+}
+
+// RememberBatch upserts all sessions reported by the agent's session/list
+// inside a single transaction without changing newer local records.
+func (s *Store) RememberBatch(ctx context.Context, infos []acp.SessionInfo, profile string) error {
+	if len(infos) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.PrepareContext(ctx, rememberSQL)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
+	now := time.Now().UnixMilli()
+	for _, info := range infos {
+		id, cwd, title, at, prof := rememberArgs(info, profile, now)
+		if _, err := stmt.ExecContext(ctx, id, cwd, title, at, prof); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // SaveOptions records the config options a session of the profile
@@ -163,14 +322,14 @@ func (s *Store) Options(ctx context.Context, profile string) ([]acp.SessionConfi
 // Session returns one stored session.
 func (s *Store) Session(ctx context.Context, id acp.SessionId) (SessionRow, error) {
 	var r SessionRow
-	err := s.db.QueryRowContext(ctx, `SELECT id, cwd, title, updated_at, profile FROM sessions WHERE id = ?`, string(id)).
-		Scan(&r.ID, &r.Cwd, &r.Title, &r.UpdatedAt, &r.Profile)
+	err := s.db.QueryRowContext(ctx, `SELECT id, cwd, title, updated_at, profile, first_prompt, last_message, msg_count FROM sessions WHERE id = ?`, string(id)).
+		Scan(&r.ID, &r.Cwd, &r.Title, &r.UpdatedAt, &r.Profile, &r.FirstPrompt, &r.LastMessage, &r.MessageCount)
 	return r, err
 }
 
 // Sessions lists stored sessions, most recently updated first.
 func (s *Store) Sessions(ctx context.Context) ([]SessionRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, cwd, title, updated_at, profile FROM sessions ORDER BY updated_at DESC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, cwd, title, updated_at, profile, first_prompt, last_message, msg_count FROM sessions ORDER BY updated_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +337,7 @@ func (s *Store) Sessions(ctx context.Context) ([]SessionRow, error) {
 	var out []SessionRow
 	for rows.Next() {
 		var r SessionRow
-		if err := rows.Scan(&r.ID, &r.Cwd, &r.Title, &r.UpdatedAt, &r.Profile); err != nil {
+		if err := rows.Scan(&r.ID, &r.Cwd, &r.Title, &r.UpdatedAt, &r.Profile, &r.FirstPrompt, &r.LastMessage, &r.MessageCount); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -198,6 +357,9 @@ func (s *Store) Reset(ctx context.Context, id acp.SessionId) error {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE session = ?`, string(id)); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET first_prompt = '', last_message = '', msg_count = 0 WHERE id = ?`, string(id)); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -230,16 +392,30 @@ func (s *Store) Replace(ctx context.Context, id acp.SessionId, updates []acp.Ses
 			lastTitle = info.Title
 		}
 	}
+	var firstPrompt, lastMessage string
+	var msgCount int
 	for _, m := range msgs {
-		if strings.TrimSpace(m.text) == "" {
+		snip := compactSnippet(m.text, maxSnippetRunes)
+		if snip == "" {
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO messages (session, kind, text) VALUES (?, ?, ?)`, string(id), m.kind, m.text); err != nil {
 			return err
 		}
+		if firstPrompt == "" && m.kind == "user" {
+			firstPrompt = snip
+		}
+		lastMessage = snip
+		msgCount++
 	}
 	if lastTitle != nil {
-		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?`, *lastTitle, time.Now().UnixMilli(), string(id)); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET title = ?, updated_at = ?, first_prompt = ?, last_message = ?, msg_count = ? WHERE id = ?`,
+			*lastTitle, time.Now().UnixMilli(), firstPrompt, lastMessage, msgCount, string(id)); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET first_prompt = ?, last_message = ?, msg_count = ? WHERE id = ?`,
+			firstPrompt, lastMessage, msgCount, string(id)); err != nil {
 			return err
 		}
 	}
@@ -293,11 +469,80 @@ func (s *Store) Append(ctx context.Context, id acp.SessionId, u acp.SessionUpdat
 
 // Index adds one finished message to the full text index.
 func (s *Store) Index(ctx context.Context, id acp.SessionId, kind, text string) error {
-	if strings.TrimSpace(text) == "" {
+	snip := compactSnippet(text, maxSnippetRunes)
+	if snip == "" {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO messages (session, kind, text) VALUES (?, ?, ?)`, string(id), kind, text)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO messages (session, kind, text) VALUES (?, ?, ?)`, string(id), kind, text); err != nil {
+		return err
+	}
+	if kind == "user" {
+		_, err = tx.ExecContext(ctx, `UPDATE sessions
+			SET first_prompt = CASE WHEN first_prompt = '' THEN ? ELSE first_prompt END,
+				last_message = ?,
+				msg_count = msg_count + 1
+			WHERE id = ?`, snip, snip, string(id))
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE sessions
+			SET last_message = ?,
+				msg_count = msg_count + 1
+			WHERE id = ?`, snip, string(id))
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// RecentEvents returns up to limit trailing stored updates of a session in
+// chronological order, along with the total number of stored events.
+func (s *Store) RecentEvents(ctx context.Context, id acp.SessionId, limit int) ([]acp.SessionUpdate, int, error) {
+	if limit <= 0 {
+		limit = defaultPreviewLimit
+	}
+	if limit > maxPreviewLimit {
+		limit = maxPreviewLimit
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var total int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM events WHERE session = ?`, string(id)).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if total == 0 {
+		return nil, 0, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT body FROM events WHERE session = ? ORDER BY seq DESC LIMIT ?`, string(id), limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]acp.SessionUpdate, 0, min(total, limit))
+	for rows.Next() {
+		var body []byte
+		if err := rows.Scan(&body); err != nil {
+			return nil, 0, err
+		}
+		var u acp.SessionUpdate
+		if err := json.Unmarshal(body, &u); err != nil {
+			return nil, 0, fmt.Errorf("stored update of %s: %w", id, err)
+		}
+		out = append(out, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	slices.Reverse(out)
+	return out, total, nil
 }
 
 // Events returns stored updates of a session with seq > afterSeq in order,
@@ -373,11 +618,16 @@ func (s *Store) Search(ctx context.Context, query string, session acp.SessionId,
 	return out, rows.Err()
 }
 
-// ftsQuery quotes each word so FTS5 operators in user input are literal.
+// ftsQuery quotes each word so FTS5 operators in user input are literal,
+// and appends a prefix wildcard when a word ends with a letter or digit.
 func ftsQuery(q string) string {
 	var terms []string
-	for _, w := range strings.Fields(q) {
-		terms = append(terms, `"`+strings.ReplaceAll(w, `"`, `""`)+`"`)
+	for _, w := range strings.Fields(strings.ReplaceAll(q, "\x00", " ")) {
+		term := `"` + strings.ReplaceAll(w, `"`, `""`) + `"`
+		if r, _ := utf8.DecodeLastRuneInString(w); unicode.IsLetter(r) || unicode.IsDigit(r) {
+			term += "*"
+		}
+		terms = append(terms, term)
 	}
 	return strings.Join(terms, " ")
 }

@@ -25,15 +25,22 @@ func (u *UI) draw() {
 		sc.Show()
 		return
 	}
+	if !u.opts.NoMouse && !u.rs.dragMouse {
+		u.rs.dragMouse = true
+		sc.EnableMouse(tcell.MouseDragEvents)
+	}
+	if u.sp != nil {
+		sc.HideCursor()
+		u.drawSessionPicker(w, h)
+		sc.Show()
+		u.gfx.endFrame()
+		return
+	}
 
 	// Bottom up: status, input, permission card, completion, then transcript.
 	y := h - 1
 	u.drawStatus(y, w)
 	y--
-	if !u.opts.NoMouse && !u.rs.dragMouse {
-		u.rs.dragMouse = true
-		sc.EnableMouse(tcell.MouseDragEvents)
-	}
 
 	inputW := w - 4
 	marks := []int{u.ed.Cur}

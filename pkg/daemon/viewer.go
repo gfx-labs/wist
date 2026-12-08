@@ -22,6 +22,9 @@ const (
 	MethodSessions = "_wist/sessions"
 	// MethodSearch searches the stored messages: {"query": "...", "limit": n}.
 	MethodSearch = "_wist/search"
+	// MethodPreview returns recent stored updates of a session for previewing:
+	// {"sessionId": "...", "limit": n}.
+	MethodPreview = "_wist/preview"
 	// MethodReload restarts the connection's profile's agent so it reads
 	// its config again.
 	MethodReload = "_wist/reload"
@@ -56,6 +59,18 @@ type SearchRequest struct {
 	Limit int    `json:"limit,omitempty"`
 	// SessionID limits the search to one session when set.
 	SessionID acp.SessionId `json:"sessionId,omitempty"`
+}
+
+// PreviewRequest is the parameter of MethodPreview.
+type PreviewRequest struct {
+	SessionID acp.SessionId `json:"sessionId"`
+	Limit     int           `json:"limit,omitempty"`
+}
+
+// PreviewResponse is the result of MethodPreview.
+type PreviewResponse struct {
+	Events []acp.SessionUpdate `json:"events"`
+	Total  int                 `json:"total"`
 }
 
 const (
@@ -716,10 +731,8 @@ func (v *viewer) ListSessions(ctx context.Context, p acp.ListSessionsRequest) (a
 	if err != nil {
 		return resp, err
 	}
-	for _, info := range resp.Sessions {
-		if err := v.d.store.Remember(ctx, info, up.profile.Name); err != nil {
-			v.d.log.Warn("store session", "session", info.SessionId, "err", err)
-		}
+	if err := v.d.store.RememberBatch(ctx, resp.Sessions, up.profile.Name); err != nil {
+		v.d.log.Warn("store sessions", "count", len(resp.Sessions), "err", err)
 	}
 	return resp, nil
 }
@@ -876,6 +889,24 @@ func (v *viewer) search(ctx context.Context, _ string, params jsontext.Value) (a
 		return nil, acp.NewInternalError(map[string]any{"error": err.Error()})
 	}
 	return map[string]any{"hits": hits}, nil
+}
+
+func (v *viewer) preview(ctx context.Context, _ string, params jsontext.Value) (any, *acp.RequestError) {
+	req, rerr := decode[PreviewRequest](params)
+	if rerr != nil {
+		return nil, rerr
+	}
+	if req.SessionID == "" {
+		return nil, acp.NewInvalidParams(map[string]any{"error": "sessionId is required"})
+	}
+	events, total, err := v.d.store.RecentEvents(ctx, req.SessionID, req.Limit)
+	if err != nil {
+		return nil, acp.NewInternalError(map[string]any{"error": err.Error()})
+	}
+	if events == nil {
+		events = []acp.SessionUpdate{}
+	}
+	return PreviewResponse{Events: events, Total: total}, nil
 }
 
 func (v *viewer) reload(context.Context, string, jsontext.Value) (any, *acp.RequestError) {
