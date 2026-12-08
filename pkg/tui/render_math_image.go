@@ -56,6 +56,44 @@ func (u *UI) enableMathImages() {
 	render.MathImage = m.lines
 }
 
+// inlineImageRows caps the height of an image shown in the transcript.
+const inlineImageRows = 12
+
+// enableInlineImages shows images from the session below their cards when
+// the terminal shows kitty graphics.
+func (u *UI) enableInlineImages() {
+	if u.gfx.proto != termimg.Kitty {
+		return
+	}
+	render.InlineImage = func(card string, width int) []render.Line {
+		i := u.imgs.byNum(imageNumIn(render.Line{{Text: card}}))
+		if i < 0 {
+			return nil
+		}
+		im := u.imgs.list[i]
+		g := &u.gfx
+		cw, ch := g.cellSize()
+		if im.w <= 0 {
+			cfg, _, err := image.DecodeConfig(bytes.NewReader(im.data))
+			if err != nil {
+				return nil
+			}
+			im.w, im.h = cfg.Width, cfg.Height
+		}
+		fw, fh := termimg.FitSize(im.w, im.h, width*cw, inlineImageRows*ch)
+		cols, rows := max(1, (fw+cw-1)/cw), max(1, (fh+ch-1)/ch)
+		// A separate id from the side panel's, whose placement has another size.
+		id := 0xFB0800 | uint32(os.Getpid()%64)<<12 | uint32(im.num)&0x7ff
+		return g.placeholders(id, cols, rows, func() []byte {
+			img, err := termimg.DecodeScaled(im.data, fw, fh)
+			if err != nil {
+				return nil
+			}
+			return termimg.EncodePNG(img)
+		})
+	}
+}
+
 // lines returns placeholder lines for tex, or nil while it renders or when
 // it cannot. It runs on the UI goroutine.
 func (m *mathImages) lines(tex string, width int) []render.Line {
@@ -73,7 +111,7 @@ func (m *mathImages) lines(tex string, width int) []render.Line {
 	if !known {
 		m.byID[key] = nil
 		m.seq++
-		id := 0xFB0000 | uint32(os.Getpid()%64)<<12 | m.seq&0xfff
+		id := 0xFB0000 | uint32(os.Getpid()%64)<<12 | m.seq&0x7ff
 		m.mu.Unlock()
 		go m.typeset(key, id, tex, cw, ch, [3]int32{r, gg, b})
 		return nil
@@ -87,16 +125,27 @@ func (m *mathImages) lines(tex string, width int) []render.Line {
 		rows = max(1, rows*width/cols)
 		cols = width
 	}
-	if !g.uploaded[im.id] {
-		g.write(termimg.KittyTransmit(im.id, im.png)...)
-		g.uploaded[im.id] = true
-		delete(g.placed, im.id)
+	return g.placeholders(im.id, cols, rows, func() []byte { return im.png })
+}
+
+// placeholders uploads image id (from data, the first time) with a
+// cols x rows virtual placement and returns the placeholder lines that
+// show it.
+func (g *gfxState) placeholders(id uint32, cols, rows int, data func() []byte) []render.Line {
+	if !g.uploaded[id] {
+		png := data()
+		if png == nil {
+			return nil
+		}
+		g.write(termimg.KittyTransmit(id, png)...)
+		g.uploaded[id] = true
+		delete(g.placed, id)
 	}
-	if size := fmt.Sprintf("%dx%d", cols, rows); g.placed[im.id] != size {
-		g.write(termimg.KittyPlace(im.id, cols, rows, true))
-		g.placed[im.id] = size
+	if size := fmt.Sprintf("%dx%d", cols, rows); g.placed[id] != size {
+		g.write(termimg.KittyPlace(id, cols, rows, true))
+		g.placed[id] = size
 	}
-	cr, cg, cb := termimg.IDColor(im.id)
+	cr, cg, cb := termimg.IDColor(id)
 	st := tcell.StyleDefault.Foreground(tcell.NewRGBColor(cr, cg, cb))
 	out := make([]render.Line, rows)
 	for y := range rows {

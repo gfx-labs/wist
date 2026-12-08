@@ -157,6 +157,7 @@ func newUI(o Options, cfg config.Config) (*UI, error) {
 	u.ed.SetVim(cfg.InputMode == "vim")
 	u.gfx.init(sc)
 	u.enableMathImages()
+	u.enableInlineImages()
 	if m, ok := parseToolOutput(cfg.ToolOutput); ok {
 		u.toolOutput = m
 	}

@@ -305,6 +305,9 @@ func MarkdownDoc(md string, width int, base tcell.Style) ([]Line, []CodeRef) {
 
 		if card, ok := imageCard(trimmed); ok {
 			out = append(out, card)
+			if InlineImage != nil {
+				out = append(out, InlineImage(trimmed, width)...)
+			}
 			continue
 		}
 
@@ -466,6 +469,10 @@ func linkRefs(lines []string) map[string]string {
 	}
 	return refs
 }
+
+// InlineImage, when set, returns lines that show the image named by an
+// image card (ImageMarker, number, name) below it, in at most width cells.
+var InlineImage func(card string, width int) []Line
 
 // imageCard renders the image placeholder produced for image content
 // blocks as a clickable card.
