@@ -28,6 +28,8 @@ import (
 //	spawn_hook: "tmux split-window -h {cmd}"
 //	input_mode: vim         # or emacs (default)
 //	tool_output: hidden     # or preview (default) or full
+//	images: kitty           # image protocol (default: detected); WIST_IMAGES overrides
+//	math: text              # display math as text even with kitty graphics
 //	theme:
 //	  preset: tokyonight     # or theme: tokyonight
 //	  accent: "#7aa2f7"
@@ -42,6 +44,8 @@ type Config struct {
 	Notify     string                   // auto, off, desktop or terminal
 	InputMode  string                   // emacs or vim
 	ToolOutput string                   // hidden, preview or full
+	Images     string                   // image protocol: kitty, sixel, blocks or off (default: detected)
+	Math       string                   // display math: image (default, with kitty graphics) or text
 	Colors     map[string]string        // theme color overrides
 	Keys       map[string][]string      // key bindings by action name
 	Warnings   []string                 // problems found while loading
@@ -220,6 +224,18 @@ func parse(b []byte) (Config, error) {
 				c.InputMode = one
 			} else {
 				warn(v, "input_mode must be emacs or vim")
+			}
+		case "images":
+			if one == "kitty" || one == "sixel" || one == "blocks" || one == "off" {
+				c.Images = one
+			} else {
+				warn(v, "images must be kitty, sixel, blocks or off")
+			}
+		case "math":
+			if one == "image" || one == "text" {
+				c.Math = one
+			} else {
+				warn(v, "math must be image or text")
 			}
 		case "tool_output":
 			if one == "hidden" || one == "preview" || one == "full" {

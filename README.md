@@ -178,6 +178,8 @@ Permissions: when the agent asks (for example in `--ask` mode) and both stdin an
     theme_picker: [f2, alt+t]
   ```
 
+  - `images: kitty|sixel|blocks|off` picks the image protocol when detection gets it wrong (`WIST_IMAGES` overrides). For example, st with the kitty graphics patch reports sixel, so set `images: kitty`.
+  - Display math (`$$…$$`, `\[…\]`, ```` ```math ````) shows as a LaTeX-typeset image when the protocol is kitty and `latex` and `dvipng` are installed. The image goes through kitty unicode placeholder cells, so it scrolls with the transcript and works inside tmux (with `allow-passthrough on`). The text layout shows while LaTeX runs and whenever it fails. Set `math: text` to keep the text layout. Images are cached in `$XDG_CACHE_HOME/wist/math`.
   - `terminal`: only ANSI colors 0-15 and the terminal's default fg/bg, so it follows your terminal palette.
   - `xresources`: reads `xrdb -query` (500ms timeout), else parses `~/.Xresources` then `~/.Xdefaults` directly (works on Wayland; handles `!` comments, `#define`, `#include "file"`; `URxvt*color4` beats `*color4`). `WIST_XRESOURCES=path` overrides. Mapping: accent=color4, green=color2, red=color1, yellow=color3, user=color5, cyan=color6, dim=color8, text=foreground, code/panel/selection/diff backgrounds blended from background; missing keys fall back to `dark`.
 - several agents in one daemon through [profiles](#profiles): `wist --profile agy`, `/profiles`

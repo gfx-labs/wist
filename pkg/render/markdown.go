@@ -121,7 +121,7 @@ func MarkdownDoc(md string, width int, base tcell.Style) ([]Line, []CodeRef) {
 		return l
 	}
 	emitMath := func(src string) {
-		eq := MathDisplay(src, max(width-codeBar.Width(), 8))
+		eq := displayMath(src, max(width-codeBar.Width(), 8))
 		if eq == nil {
 			return
 		}
@@ -151,7 +151,7 @@ func MarkdownDoc(md string, width int, base tcell.Style) ([]Line, []CodeRef) {
 					}
 				}
 			} else if strings.EqualFold(lang, "math") {
-				if eq := MathDisplay(src, max(width-codeBar.Width(), 8)); eq != nil {
+				if eq := displayMath(src, max(width-codeBar.Width(), 8)); eq != nil {
 					out = out[:codeStart+1]
 					for _, d := range eq {
 						out = append(out, cutLine(append(append(Line{}, codeBar...), d...), width))

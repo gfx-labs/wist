@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 
 	acp "github.com/gfx-labs/go-acp"
 	"github.com/gfx-labs/wist/pkg/agent"
@@ -38,6 +39,9 @@ func DaemonArgs(socket string) []string {
 // running, and runs the terminal UI until the user quits. The daemon
 // starts the agent of o.Profile when no other client uses it yet.
 func Run(o Options, cfg config.Config) error {
+	if cfg.Images != "" && os.Getenv("WIST_IMAGES") == "" {
+		_ = os.Setenv("WIST_IMAGES", cfg.Images) // termimg.Detect reads it
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	self, err := selfExecutable()

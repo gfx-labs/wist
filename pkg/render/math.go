@@ -1208,6 +1208,20 @@ func (b mathBox) plain1Line() (string, bool) {
 	return sb.String(), true
 }
 
+// MathImage, when set, renders display math as an image in at most width
+// cells, for example as terminal image placeholder cells. It returns nil
+// to fall back to MathDisplay's text layout.
+var MathImage func(tex string, width int) []Line
+
+func displayMath(tex string, width int) []Line {
+	if MathImage != nil {
+		if lines := MathImage(tex, width); lines != nil {
+			return lines
+		}
+	}
+	return MathDisplay(tex, width)
+}
+
 // MathDisplay renders a display LaTeX expression into styled lines fitting
 // within width cells.
 func MathDisplay(tex string, width int) []Line {
