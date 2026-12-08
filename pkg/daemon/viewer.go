@@ -335,7 +335,7 @@ func (v *viewer) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 			return acp.LoadSessionResponse{}, err
 		}
 		if len(events) > 0 {
-			if err := v.streamReplay(ctx, s.id, events); err != nil {
+			if err := v.streamReplay(ctx, s.id, coalesce(events)); err != nil {
 				s.load.Unlock()
 				return acp.LoadSessionResponse{}, err
 			}
@@ -355,14 +355,14 @@ func (v *viewer) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 		}
 		if len(delta) > replayBatchSize {
 			d.mu.Unlock()
-			if err := v.streamReplay(ctx, s.id, delta); err != nil {
+			if err := v.streamReplay(ctx, s.id, coalesce(delta)); err != nil {
 				s.load.Unlock()
 				return acp.LoadSessionResponse{}, err
 			}
 			lastSeq = deltaSeq
 			continue
 		}
-		for _, u := range delta {
+		for _, u := range coalesce(delta) {
 			if !v.enqueueReplay(acp.SessionNotification{SessionId: s.id, Update: u}) {
 				d.mu.Unlock()
 				s.load.Unlock()

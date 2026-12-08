@@ -999,9 +999,12 @@ func TestLongTranscriptReplayDoesNotDisconnect(t *testing.T) {
 	const totalEvents = maxViewerQueue + 500
 	updates := make([]acp.SessionUpdate, totalEvents)
 	for i := range updates {
+		// Each chunk is its own message, so the replay is not coalesced.
+		id := acp.MessageId(fmt.Sprint(i))
 		updates[i] = acp.SessionUpdate{
 			AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{
-				Content: acp.ContentBlock{Text: &acp.ContentBlockText{Text: fmt.Sprintf("chunk-%d", i)}},
+				Content:   acp.ContentBlock{Text: &acp.ContentBlockText{Text: fmt.Sprintf("chunk-%d", i)}},
+				MessageId: &id,
 			},
 		}
 	}
