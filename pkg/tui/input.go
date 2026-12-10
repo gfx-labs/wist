@@ -378,7 +378,11 @@ func (u *UI) handleKey(ev *tcell.EventKey) {
 		switch ev.Key() {
 		case tcell.KeyRune:
 			u.pasteBuf.WriteRune(ev.Rune())
-		case tcell.KeyEnter, tcell.KeyCtrlJ:
+		// tcell reports CR as enter and LF as ctrl+j; finishPaste turns a
+		// CR LF pair into one newline.
+		case tcell.KeyEnter:
+			u.pasteBuf.WriteByte('\r')
+		case tcell.KeyCtrlJ:
 			u.pasteBuf.WriteByte('\n')
 		case tcell.KeyTab:
 			u.pasteBuf.WriteString("    ")
@@ -950,7 +954,7 @@ func homeRel(p string) string {
 // an image file, as dragging a file into the terminal gives, attaches the
 // image instead.
 func (u *UI) finishPaste() {
-	text := u.pasteBuf.String()
+	text := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(u.pasteBuf.String())
 	u.pasteBuf.Reset()
 	if u.sp != nil {
 		u.sessionPickerPaste(text)

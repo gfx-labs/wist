@@ -255,6 +255,26 @@ func TestSlashCompletionWithFilepaths(t *testing.T) {
 		}
 	})
 
+	// A paste with CR LF line ends counts and sends each pair as one newline.
+	t.Run("crlf_paste", func(t *testing.T) {
+		u.ed.Clear()
+		u.comp = nil
+		u.handleEvent(tcell.NewEventPaste(true))
+		for i := range 5 {
+			typeKeys("row " + string(rune('0'+i)))
+			u.handleKey(tcell.NewEventKey(tcell.KeyEnter, 0, 0))
+			u.handleKey(tcell.NewEventKey(tcell.KeyCtrlJ, 0, tcell.ModCtrl))
+		}
+		u.handleEvent(tcell.NewEventPaste(false))
+		if got := u.ed.Text(); got != "[pasted 5 lines]" {
+			t.Fatalf("input = %q", got)
+		}
+		u.handleKey(tcell.NewEventKey(tcell.KeyEnter, 0, 0))
+		if got := waitPrompt(t, ctx, u, a); got != "row 0\nrow 1\nrow 2\nrow 3\nrow 4\n" {
+			t.Fatalf("prompt = %q", got)
+		}
+	})
+
 	// Typing a genuine command prefix still opens completion and Enter runs it.
 	t.Run("command_completion_still_works", func(t *testing.T) {
 		u.ed.Clear()
