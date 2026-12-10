@@ -248,7 +248,7 @@ func (u *UI) loop() error {
 			framePending = false
 		case <-u.tick.C:
 			spRedraw := u.sp != nil && u.sp.tick(time.Now())
-			if !u.busy && len(u.perms) == 0 && u.flash == "" && !spRedraw {
+			if !u.busy && len(u.perms) == 0 && u.flash == "" && !spRedraw && !u.agoStale() {
 				continue
 			}
 			if u.flash != "" && time.Since(u.flashAt) > 3*time.Second {
@@ -906,11 +906,11 @@ func (u *UI) endTurn(id acp.SessionId, start time.Time, resp acp.PromptResponse,
 				msg += " · cache " + fmtTokens(*us.CachedReadTokens)
 			}
 		}
+		kind := kindInfo
 		if resp.StopReason != acp.StopReasonEndTurn {
-			u.addBlock(&block{kind: kindNotice, text: msg})
-		} else {
-			u.info(msg)
+			kind = kindNotice
 		}
+		u.addBlock(&block{kind: kind, text: msg, ended: time.Now()})
 		if len(u.queue) == 0 && !running {
 			u.alert("turn finished: " + msg)
 		}

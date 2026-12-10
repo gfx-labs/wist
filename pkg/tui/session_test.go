@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gdamore/tcell/v2"
 	acp "github.com/gfx-labs/go-acp"
@@ -68,6 +69,24 @@ func TestQueuedPrompt(t *testing.T) {
 	}
 	if got := queuedPrompt(nil); got != "" {
 		t.Fatalf("%q", got)
+	}
+}
+
+func TestAgoLabel(t *testing.T) {
+	now := time.Date(2026, 12, 10, 9, 30, 0, 0, time.UTC)
+	for _, c := range []struct {
+		ago  time.Duration
+		want string
+	}{
+		{59 * time.Second, "just now"},
+		{61 * time.Minute, "1h ago"},
+		{23*time.Hour + 59*time.Minute, "23h ago"},
+		{25 * time.Hour, "Dec 9 08:30"},
+		{400 * 24 * time.Hour, "Nov 5 2025 09:30"},
+	} {
+		if got := agoLabel(now, now.Add(-c.ago)); got != c.want {
+			t.Errorf("%v ago: %q, want %q", c.ago, got, c.want)
+		}
 	}
 }
 

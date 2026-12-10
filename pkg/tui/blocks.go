@@ -91,12 +91,17 @@ type block struct {
 	started   time.Time
 	finished  time.Time
 
+	// ended is when the turn a turn-end line reports ended. The line shows
+	// how long ago that was.
+	ended time.Time
+
 	expanded bool
 	queued   bool
 
 	cacheW     int
 	cacheExp   bool
 	cacheMode  toolOutputMode
+	cacheAgo   string
 	cacheLines []render.Line
 	codes      []render.CodeRef // fenced code blocks of an agent message, by rendered line
 }
@@ -108,8 +113,13 @@ func (b *block) dirty() { b.cacheW = -1 }
 // how much of a tool call's body is drawn.
 func (b *block) lines(width int, expandAll bool, showThinking bool, mode toolOutputMode, imgs *imageStore) []render.Line {
 	exp := b.expanded || expandAll
-	if b.cacheW == width && b.cacheExp == exp && b.cacheMode == mode && b.kind != kindThought && b.status != acp.ToolCallStatusInProgress {
+	ago := b.ago(time.Now())
+	if b.cacheW == width && b.cacheExp == exp && b.cacheMode == mode && b.cacheAgo == ago && b.kind != kindThought && b.status != acp.ToolCallStatusInProgress {
 		return b.cacheLines
+	}
+	text := b.text
+	if ago != "" {
+		text += " · " + ago
 	}
 	var out []render.Line
 	switch b.kind {
@@ -145,7 +155,7 @@ func (b *block) lines(width int, expandAll bool, showThinking bool, mode toolOut
 	case kindTool:
 		out = b.toolLines(width, exp, mode, imgs)
 	case kindNotice:
-		out = render.Wrap([]render.Span{{Text: render.Clean(b.text), St: render.StYellow}}, width, render.Line{{Text: "⚑ ", St: render.StYellow}}, render.Line{{Text: "  ", St: render.StYellow}})
+		out = render.Wrap([]render.Span{{Text: render.Clean(text), St: render.StYellow}}, width, render.Line{{Text: "⚑ ", St: render.StYellow}}, render.Line{{Text: "  ", St: render.StYellow}})
 	case kindError:
 		msg := render.Clean(b.text)
 		key, rest, _ := strings.Cut(msg, ":")
@@ -155,12 +165,50 @@ func (b *block) lines(width int, expandAll bool, showThinking bool, mode toolOut
 		}
 		out = render.Wrap(sp, width, render.Line{{Text: "✗ ", St: render.StRed}}, render.Line{{Text: "  ", St: render.StRed}})
 	case kindInfo:
-		out = render.Wrap([]render.Span{{Text: render.Clean(b.text), St: render.StDim}}, width, render.Line{{Text: "· ", St: render.StDim}}, render.Line{{Text: "  ", St: render.StDim}})
+		out = render.Wrap([]render.Span{{Text: render.Clean(text), St: render.StDim}}, width, render.Line{{Text: "· ", St: render.StDim}}, render.Line{{Text: "  ", St: render.StDim}})
 	case kindCompaction:
 		out = render.Wrap([]render.Span{{Text: render.Clean(b.text), St: render.StCyan}}, width, render.Line{{Text: "⇣ ", St: render.StCyan}}, render.Line{{Text: "  ", St: render.StCyan}})
 	}
-	b.cacheW, b.cacheExp, b.cacheMode, b.cacheLines = width, exp, mode, out
+	b.cacheW, b.cacheExp, b.cacheMode, b.cacheAgo, b.cacheLines = width, exp, mode, ago, out
 	return out
+}
+
+// ago is how long before now the block's turn ended, or "" for a block
+// that reports no turn end.
+func (b *block) ago(now time.Time) string {
+	if b.ended.IsZero() {
+		return ""
+	}
+	return agoLabel(now, b.ended)
+}
+
+// agoLabel renders t relative to now, and as a short date and time once it
+// is a day old.
+func agoLabel(now, t time.Time) string {
+	switch d := now.Sub(t); {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	}
+	t = t.In(now.Location())
+	if t.Year() != now.Year() {
+		return t.Format("Jan 2 2006 15:04")
+	}
+	return t.Format("Jan 2 15:04")
+}
+
+// agoStale reports a turn-end line whose drawn age is out of date.
+func (u *UI) agoStale() bool {
+	now := time.Now()
+	for _, b := range u.blocks {
+		if !b.ended.IsZero() && b.ago(now) != b.cacheAgo {
+			return true
+		}
+	}
+	return false
 }
 
 func toolIcon(kind acp.ToolKind) string {
