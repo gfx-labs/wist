@@ -372,6 +372,15 @@ func (sp *sessionPicker) autoAdjustScope() {
 	}
 }
 
+// rowLines is a session row's height: title, location, then a third line
+// for the search match or, without one, the last message.
+func (sp *sessionPicker) rowLines(m sessionMatch) int {
+	if m.Snippet != "" || sp.entries[m.Index].LastMessage != "" {
+		return 3
+	}
+	return 2
+}
+
 // rebuild re-ranks sessions, applies time/activity grouping when browsing
 // without a query, computes virtualized display rows, and preserves selection
 // on preserveID when non-empty.
@@ -425,10 +434,7 @@ func (sp *sessionPicker) rebuild(currentDir string, preserveID acp.SessionId) {
 			for _, m := range grp {
 				mi := len(ordered)
 				ordered = append(ordered, m)
-				lh := 2
-				if m.Snippet != "" {
-					lh = 3
-				}
+				lh := sp.rowLines(m)
 				sp.rows = append(sp.rows, spDisplayRow{
 					kind:       spRowSession,
 					matchIdx:   mi,
@@ -442,10 +448,7 @@ func (sp *sessionPicker) rebuild(currentDir string, preserveID acp.SessionId) {
 	} else {
 		sp.matches = ranked
 		for mi, m := range sp.matches {
-			lh := 2
-			if m.Snippet != "" {
-				lh = 3
-			}
+			lh := sp.rowLines(m)
 			sp.rows = append(sp.rows, spDisplayRow{
 				kind:       spRowSession,
 				matchIdx:   mi,
@@ -689,7 +692,7 @@ func (u *UI) spMergeStored(list []daemon.StoredSession) {
 				e.FirstPrompt = s.FirstPrompt
 			}
 			if s.LastMessage != "" {
-				e.LastMessage = s.LastMessage
+				e.LastMessage, e.LastKind = s.LastMessage, s.LastKind
 			}
 			if s.MessageCount > 0 {
 				e.MessageCount = s.MessageCount
@@ -708,6 +711,7 @@ func (u *UI) spMergeStored(list []daemon.StoredSession) {
 				Profile:      s.Profile,
 				FirstPrompt:  s.FirstPrompt,
 				LastMessage:  s.LastMessage,
+				LastKind:     s.LastKind,
 				MessageCount: s.MessageCount,
 				Busy:         s.Busy,
 				Viewers:      s.Viewers,
@@ -890,7 +894,7 @@ func applyStoredToEntry(e *sessionEntry, s daemon.StoredSession, updated time.Ti
 		e.FirstPrompt = s.FirstPrompt
 	}
 	if s.LastMessage != "" {
-		e.LastMessage = s.LastMessage
+		e.LastMessage, e.LastKind = s.LastMessage, s.LastKind
 	}
 	if s.MessageCount > 0 {
 		e.MessageCount = s.MessageCount

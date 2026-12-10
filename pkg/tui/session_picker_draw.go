@@ -470,7 +470,21 @@ func (u *UI) drawSessionRow(
 		}
 	}
 
-	// Sub-line 2 (optional): [rail]  ↳ <label>: <snippet with gold highlights>
+	// Sub-line 2 (optional): [rail]  ↳ <label>: <snippet with gold highlights>,
+	// or without a match the last message, marked ❯ when the user wrote it.
+	if m.Snippet == "" && e.LastMessage != "" {
+		if sy := sy0 + 2; sy >= listTop && sy < listBottom {
+			render.Fill(sc, ix0, sy, ix1, rowSt)
+			sc.SetContent(ix0, sy, railCh, nil, railSt)
+			x := ix0 + 3
+			if e.LastKind == "user" {
+				x = render.DrawStr(sc, x, sy, ix1-1, "❯ ", rowSt.Foreground(render.CUser).Bold(true))
+			}
+			if avail := ix1 - 1 - x; avail > 0 {
+				render.DrawStr(sc, x, sy, ix1-1, render.Truncate(cleanSingleLine(e.LastMessage), avail), rowSt.Foreground(render.CDim))
+			}
+		}
+	}
 	if m.Snippet != "" {
 		if sy := sy0 + 2; sy >= listTop && sy < listBottom {
 			render.Fill(sc, ix0, sy, ix1, rowSt)
@@ -601,7 +615,7 @@ func (u *UI) drawSessionPreview(x0, y0, w, h int) {
 		}
 	}
 
-	// Header row 1: Metadata strip (dir · branch · N msgs · id:<shortID>).
+	// Header row 1: Metadata strip (dir · branch · N msgs · last activity · id:<shortID>).
 	var metaParts []string
 	if entry.Cwd != "" {
 		metaParts = append(metaParts, "📁 "+compactDir(entry.Cwd, max(12, pw/2)))
@@ -615,6 +629,9 @@ func (u *UI) drawSessionPreview(x0, y0, w, h int) {
 		} else {
 			metaParts = append(metaParts, fmt.Sprintf("%d msgs", entry.MessageCount))
 		}
+	}
+	if at := exactTime(entry.UpdatedAt, now); at != "" {
+		metaParts = append(metaParts, at)
 	}
 	metaParts = append(metaParts, "id:"+shortSessionID(string(entry.ID)))
 	metaLine := strings.Join(metaParts, " · ")
@@ -649,16 +666,14 @@ func (u *UI) drawSessionPreview(x0, y0, w, h int) {
 	if len(blocks) == 0 {
 		sp.previewMaxScroll = 0
 		cy := bodyTop + 1
-		if fp := cleanSingleLine(entry.FirstPrompt); fp != "" && cy < bodyBottom-2 {
-			wrapped := render.Wrap(
-				[]render.Span{{Text: fp, St: render.StBase.Bold(true)}},
-				pw,
-				render.Line{{Text: "❯ ", St: render.StUser.Bold(true)}},
-				render.Line{{Text: "  ", St: render.StUser}},
-			)
-			maxFP := max(1, bodyH-4)
-			if len(wrapped) > maxFP {
-				wrapped = wrapped[:maxFP]
+		// The stored first prompt and last message stand in for the transcript.
+		para := func(text string, st tcell.Style, first, rest render.Line, maxLines int) {
+			if cy >= bodyBottom-2 {
+				return
+			}
+			wrapped := render.Wrap([]render.Span{{Text: text, St: st}}, pw, first, rest)
+			if len(wrapped) > maxLines {
+				wrapped = wrapped[:maxLines]
 			}
 			for _, l := range wrapped {
 				if cy >= bodyBottom-2 {
@@ -668,6 +683,23 @@ func (u *UI) drawSessionPreview(x0, y0, w, h int) {
 				cy++
 			}
 			cy++
+		}
+		userFirst := render.Line{{Text: "❯ ", St: render.StUser.Bold(true)}}
+		indent := render.Line{{Text: "  ", St: render.StUser}}
+		fp := cleanSingleLine(entry.FirstPrompt)
+		last := cleanSingleLine(entry.LastMessage)
+		if fp != "" {
+			para(fp, render.StBase.Bold(true), userFirst, indent, max(1, (bodyH-4)/2))
+		}
+		if last != "" && last != fp {
+			if entry.MessageCount > 2 && fp != "" {
+				para(fmt.Sprintf("… %d more messages …", entry.MessageCount-2), render.StFaint, nil, nil, 1)
+			}
+			if entry.LastKind == "user" {
+				para(last, render.StBase.Bold(true), userFirst, indent, max(1, bodyH-4))
+			} else {
+				para(last, render.StBase, nil, nil, max(1, bodyH-4))
+			}
 		}
 		hint := "No local transcript cached yet — press enter to load"
 		if entry.ID == u.session && u.session != "" {

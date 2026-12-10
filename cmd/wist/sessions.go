@@ -178,5 +178,5 @@ func agoString(now time.Time, updated string) string {
 	case d < 48*time.Hour:
 		return fmt.Sprintf("%dh ago", int(d.Hours()))
 	}
-	return t.UTC().Format("2006-01-02")
+	return t.In(now.Location()).Format("2006-01-02")
 }

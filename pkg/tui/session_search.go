@@ -49,6 +49,7 @@ type sessionEntry struct {
 	Profile      string
 	FirstPrompt  string
 	LastMessage  string
+	LastKind     string // who wrote LastMessage: "user" or "agent"
 	MessageCount int
 	Busy         bool
 	Viewers      int
@@ -448,12 +449,14 @@ func compactDir(dir string, maxWidth int) string {
 	return prefix + strings.Join(parts[start:], "/")
 }
 
-// compactAge formats t relative to now as a compact age string ("now", "5m",
-// "2h", "3d", "2w", "3mo", or "2006-01" for >11mo). Zero timestamps return "".
+// compactAge formats t for a session row: "now", minutes within the hour,
+// the clock time today, the weekday within the past week, the date this
+// year, else the full date. Zero timestamps return "".
 func compactAge(t time.Time, now time.Time) string {
 	if t.IsZero() {
 		return ""
 	}
+	t = t.In(now.Location())
 	d := now.Sub(t)
 	if d < time.Minute {
 		return "now"
@@ -461,21 +464,29 @@ func compactAge(t time.Time, now time.Time) string {
 	if d < time.Hour {
 		return fmt.Sprintf("%dm", int(d/time.Minute))
 	}
-	if d < 24*time.Hour {
-		return fmt.Sprintf("%dh", int(d/time.Hour))
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	switch {
+	case !t.Before(today):
+		return t.Format("15:04")
+	case !t.Before(today.AddDate(0, 0, -6)):
+		return t.Format("Mon")
+	case t.Year() == now.Year():
+		return t.Format("Jan 2")
 	}
-	days := int(d / (24 * time.Hour))
-	if days < 7 {
-		return fmt.Sprintf("%dd", days)
+	return t.Format("2006-01-02")
+}
+
+// exactTime formats t as a full local date and time, with the year only
+// when it differs from now's.
+func exactTime(t time.Time, now time.Time) string {
+	if t.IsZero() {
+		return ""
 	}
-	if days < 30 {
-		return fmt.Sprintf("%dw", days/7)
+	t = t.In(now.Location())
+	if t.Year() != now.Year() {
+		return t.Format("Mon Jan 2 2006 15:04")
 	}
-	months := days / 30
-	if months <= 11 {
-		return fmt.Sprintf("%dmo", months)
-	}
-	return t.Format("2006-01")
+	return t.Format("Mon Jan 2 15:04")
 }
 
 // fitFooterHelp joins segments with " · ", dropping trailing whole segments

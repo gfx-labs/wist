@@ -522,7 +522,7 @@ func (d *Daemon) ensureLiveLocked(ctx context.Context, s *session, profile strin
 	if err := d.store.SaveOptions(d.ctx, profile, resp.ConfigOptions, false); err != nil {
 		d.log.Warn("store options", "profile", profile, "err", err)
 	}
-	if err := d.store.Touch(d.ctx, s.id, cwd, profile); err != nil {
+	if err := d.store.Place(d.ctx, s.id, cwd, profile); err != nil {
 		d.log.Warn("store session", "session", s.id, "err", err)
 	}
 	return nil

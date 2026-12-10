@@ -503,12 +503,12 @@ func TestCompactAge(t *testing.T) {
 		{now.Add(10 * time.Second), "now"},
 		{now.Add(-30 * time.Second), "now"},
 		{now.Add(-5 * time.Minute), "5m"},
-		{now.Add(-2 * time.Hour), "2h"},
-		{now.Add(-3 * 24 * time.Hour), "3d"},
-		{now.Add(-14 * 24 * time.Hour), "2w"},
-		{now.Add(-90 * 24 * time.Hour), "3mo"},
-		{now.Add(-330 * 24 * time.Hour), "11mo"},
-		{time.Date(2025, 11, 15, 0, 0, 0, 0, time.UTC), "2025-11"},
+		{now.Add(-2 * time.Hour), "10:00"},
+		{now.Add(-13 * time.Hour), "Mon"},
+		{now.Add(-6 * 24 * time.Hour), "Wed"},
+		{now.Add(-7 * 24 * time.Hour), "Dec 1"},
+		{now.Add(-330 * 24 * time.Hour), "Jan 12"},
+		{time.Date(2025, 11, 15, 0, 0, 0, 0, time.UTC), "2025-11-15"},
 	}
 
 	for _, tc := range cases {

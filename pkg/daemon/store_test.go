@@ -59,6 +59,7 @@ func TestStoreRememberBatch(t *testing.T) {
 	}, "prof-a"); err != nil {
 		t.Fatal(err)
 	}
+	indexedAt := time.Now().UnixMilli()
 	if err := st.Index(ctx, "s1", "user", "keep my snippet"); err != nil {
 		t.Fatal(err)
 	}
@@ -76,8 +77,8 @@ func TestStoreRememberBatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s1.Title != "First" || s1.UpdatedAt != t1.UnixMilli() || s1.Cwd != "/a2" || s1.Profile != "prof-a" {
-		t.Fatalf("s1 = %+v; want title=First updatedAt=%d cwd=/a2 profile=prof-a", s1, t1.UnixMilli())
+	if s1.Title != "First" || s1.UpdatedAt < indexedAt || s1.Cwd != "/a2" || s1.Profile != "prof-a" {
+		t.Fatalf("s1 = %+v; want title=First updatedAt>=%d cwd=/a2 profile=prof-a", s1, indexedAt)
 	}
 	if s1.FirstPrompt != "keep my snippet" || s1.LastMessage != "keep my snippet" || s1.MessageCount != 1 {
 		t.Fatalf("RememberBatch clobbered snippets: %+v", s1)
@@ -89,6 +90,70 @@ func TestStoreRememberBatch(t *testing.T) {
 	}
 	if s2.Title != "Second Updated" || s2.UpdatedAt != tNewer.UnixMilli() {
 		t.Fatalf("s2 = %+v; want title='Second Updated' updatedAt=%d", s2, tNewer.UnixMilli())
+	}
+}
+
+// TestStoreActivityTime checks that only messages and turns move a
+// session's activity time, not opening, renaming or replaying it.
+func TestStoreActivityTime(t *testing.T) {
+	ctx := t.Context()
+	st, err := OpenStore(filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	then := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	if err := st.RememberBatch(ctx, []acp.SessionInfo{
+		{SessionId: "s", Cwd: "/a", Title: strPtr("Old"), UpdatedAt: strPtr(then.Format(time.RFC3339))},
+		{SessionId: "untimed", Cwd: "/a"},
+	}, "p"); err != nil {
+		t.Fatal(err)
+	}
+	at := func(id acp.SessionId) int64 {
+		t.Helper()
+		row, err := st.Session(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row.UpdatedAt
+	}
+	if got := at("untimed"); got != 0 {
+		t.Fatalf("untimed session at %d; want 0", got)
+	}
+
+	title := "Replayed"
+	for name, op := range map[string]func() error{
+		"Place":    func() error { return st.Place(ctx, "s", "/b", "p") },
+		"SetTitle": func() error { return st.SetTitle(ctx, "s", "Renamed") },
+		"Append": func() error {
+			return st.Append(ctx, "s", acp.SessionUpdate{SessionInfoUpdate: &acp.SessionSessionInfoUpdate{Title: &title}})
+		},
+		"Replace": func() error {
+			return st.Replace(ctx, "s", []acp.SessionUpdate{{SessionInfoUpdate: &acp.SessionSessionInfoUpdate{Title: &title}}},
+				[]message{{kind: "user", text: "old prompt"}, {kind: "agent", text: "old answer"}})
+		},
+		"Remember untimed": func() error { return st.RememberBatch(ctx, []acp.SessionInfo{{SessionId: "s", Cwd: "/b"}}, "p") },
+	} {
+		if err := op(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := at("s"); got != then.UnixMilli() {
+			t.Fatalf("%s moved activity time to %d; want %d", name, got, then.UnixMilli())
+		}
+	}
+	row, _ := st.Session(ctx, "s")
+	if row.Title != "Replayed" || row.Cwd != "/b" || row.LastMessage != "old answer" || row.LastKind != "agent" {
+		t.Fatalf("after ops: %+v", row)
+	}
+
+	before := time.Now().UnixMilli()
+	if err := st.Index(ctx, "s", "user", "new prompt"); err != nil {
+		t.Fatal(err)
+	}
+	row, _ = st.Session(ctx, "s")
+	if row.UpdatedAt < before || row.LastKind != "user" {
+		t.Fatalf("after Index: %+v; want updatedAt>=%d lastKind=user", row, before)
 	}
 }
 
@@ -238,7 +303,7 @@ INSERT INTO sessions (id, cwd, title, updated_at) VALUES
 	if err != nil {
 		t.Fatal(err)
 	}
-	if both.FirstPrompt != "fix the login bug" || both.LastMessage != "all fixed!" || both.MessageCount != 4 {
+	if both.FirstPrompt != "fix the login bug" || both.LastMessage != "all fixed!" || both.LastKind != "agent" || both.MessageCount != 4 {
 		t.Fatalf("s-both = %+v", both)
 	}
 

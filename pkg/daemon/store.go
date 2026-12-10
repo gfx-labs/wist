@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 	profile TEXT NOT NULL DEFAULT '',
 	first_prompt TEXT NOT NULL DEFAULT '',
 	last_message TEXT NOT NULL DEFAULT '',
-	msg_count INTEGER NOT NULL DEFAULT 0
+	msg_count INTEGER NOT NULL DEFAULT 0,
+	last_kind TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS events (
 	session TEXT NOT NULL,
@@ -93,6 +94,7 @@ func OpenStore(path string) (*Store, error) {
 		`ALTER TABLE sessions ADD COLUMN first_prompt TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE sessions ADD COLUMN last_message TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE sessions ADD COLUMN msg_count INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE sessions ADD COLUMN last_kind TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := db.Exec(stmt); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			_ = db.Close()
@@ -117,7 +119,7 @@ func backfillSessionSnippets(db *sql.DB) error {
 	rows, err := tx.Query(`SELECT m.session, m.kind, m.text
 		FROM messages m
 		JOIN sessions s ON s.id = m.session
-		WHERE s.msg_count = 0
+		WHERE s.msg_count = 0 OR s.last_kind = ''
 		ORDER BY m.rowid`)
 	if err != nil {
 		return err
@@ -125,6 +127,7 @@ func backfillSessionSnippets(db *sql.DB) error {
 	type stats struct {
 		firstPrompt string
 		lastMessage string
+		lastKind    string
 		count       int
 	}
 	bySession := map[string]stats{}
@@ -143,6 +146,7 @@ func backfillSessionSnippets(db *sql.DB) error {
 			st.firstPrompt = snip
 		}
 		st.lastMessage = snip
+		st.lastKind = kind
 		st.count++
 		bySession[sid] = st
 	}
@@ -159,6 +163,7 @@ func backfillSessionSnippets(db *sql.DB) error {
 	stmt, err := tx.Prepare(`UPDATE sessions
 		SET first_prompt = CASE WHEN first_prompt = '' THEN ? ELSE first_prompt END,
 			last_message = ?,
+			last_kind = ?,
 			msg_count = ?
 		WHERE id = ?`)
 	if err != nil {
@@ -166,7 +171,7 @@ func backfillSessionSnippets(db *sql.DB) error {
 	}
 	defer func() { _ = stmt.Close() }()
 	for sid, st := range bySession {
-		if _, err := stmt.Exec(st.firstPrompt, st.lastMessage, st.count, sid); err != nil {
+		if _, err := stmt.Exec(st.firstPrompt, st.lastMessage, st.lastKind, st.count, sid); err != nil {
 			return err
 		}
 	}
@@ -214,18 +219,23 @@ func (s *Store) Close() error { return s.db.Close() }
 
 // SessionRow is one stored session.
 type SessionRow struct {
-	ID           string `json:"id"`
-	Cwd          string `json:"cwd"`
-	Title        string `json:"title"`
-	UpdatedAt    int64  `json:"updatedAt"`
-	Profile      string `json:"profile"`
-	FirstPrompt  string `json:"firstPrompt,omitempty"`
-	LastMessage  string `json:"lastMessage,omitempty"`
+	ID    string `json:"id"`
+	Cwd   string `json:"cwd"`
+	Title string `json:"title"`
+	// UpdatedAt is the last activity in the session (a message or a turn),
+	// in Unix milliseconds; 0 when unknown. Opening or renaming it does not
+	// count.
+	UpdatedAt   int64  `json:"updatedAt"`
+	Profile     string `json:"profile"`
+	FirstPrompt string `json:"firstPrompt,omitempty"`
+	LastMessage string `json:"lastMessage,omitempty"`
+	// LastKind is who wrote LastMessage: "user" or "agent".
+	LastKind     string `json:"lastKind,omitempty"`
 	MessageCount int    `json:"messageCount,omitempty"`
 }
 
 // Touch records a session's working directory and profile and marks it
-// updated now.
+// active now.
 func (s *Store) Touch(ctx context.Context, id acp.SessionId, cwd, profile string) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (id, cwd, updated_at, profile) VALUES (?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET cwd = excluded.cwd, updated_at = excluded.updated_at, profile = excluded.profile`,
@@ -233,13 +243,24 @@ func (s *Store) Touch(ctx context.Context, id acp.SessionId, cwd, profile string
 	return err
 }
 
+// Place records a session's working directory and profile without
+// marking it active, as when it is opened.
+func (s *Store) Place(ctx context.Context, id acp.SessionId, cwd, profile string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (id, cwd, updated_at, profile) VALUES (?, ?, 0, ?)
+		ON CONFLICT (id) DO UPDATE SET cwd = excluded.cwd, profile = excluded.profile`,
+		string(id), cwd, profile)
+	return err
+}
+
+// rememberSQL keeps the newer of the stored and reported activity times; a
+// session the agent reports without a time keeps its stored one.
 const rememberSQL = `INSERT INTO sessions (id, cwd, title, updated_at, profile) VALUES (?, ?, ?, ?, ?)
 	ON CONFLICT (id) DO UPDATE SET cwd = excluded.cwd, profile = excluded.profile,
 		title = CASE WHEN excluded.title != '' THEN excluded.title ELSE sessions.title END,
 		updated_at = max(sessions.updated_at, excluded.updated_at)`
 
-func rememberArgs(info acp.SessionInfo, profile string, now int64) (string, string, string, int64, string) {
-	at := now
+func rememberArgs(info acp.SessionInfo, profile string) (string, string, string, int64, string) {
+	var at int64
 	if info.UpdatedAt != nil {
 		if t, err := time.Parse(time.RFC3339Nano, *info.UpdatedAt); err == nil {
 			at = t.UnixMilli()
@@ -255,7 +276,7 @@ func rememberArgs(info acp.SessionInfo, profile string, now int64) (string, stri
 // Remember records a session reported by the agent's session/list
 // without changing a newer local record.
 func (s *Store) Remember(ctx context.Context, info acp.SessionInfo, profile string) error {
-	id, cwd, title, at, prof := rememberArgs(info, profile, time.Now().UnixMilli())
+	id, cwd, title, at, prof := rememberArgs(info, profile)
 	_, err := s.db.ExecContext(ctx, rememberSQL, id, cwd, title, at, prof)
 	return err
 }
@@ -276,9 +297,8 @@ func (s *Store) RememberBatch(ctx context.Context, infos []acp.SessionInfo, prof
 		return err
 	}
 	defer func() { _ = stmt.Close() }()
-	now := time.Now().UnixMilli()
 	for _, info := range infos {
-		id, cwd, title, at, prof := rememberArgs(info, profile, now)
+		id, cwd, title, at, prof := rememberArgs(info, profile)
 		if _, err := stmt.ExecContext(ctx, id, cwd, title, at, prof); err != nil {
 			return err
 		}
@@ -322,14 +342,14 @@ func (s *Store) Options(ctx context.Context, profile string) ([]acp.SessionConfi
 // Session returns one stored session.
 func (s *Store) Session(ctx context.Context, id acp.SessionId) (SessionRow, error) {
 	var r SessionRow
-	err := s.db.QueryRowContext(ctx, `SELECT id, cwd, title, updated_at, profile, first_prompt, last_message, msg_count FROM sessions WHERE id = ?`, string(id)).
-		Scan(&r.ID, &r.Cwd, &r.Title, &r.UpdatedAt, &r.Profile, &r.FirstPrompt, &r.LastMessage, &r.MessageCount)
+	err := s.db.QueryRowContext(ctx, `SELECT id, cwd, title, updated_at, profile, first_prompt, last_message, last_kind, msg_count FROM sessions WHERE id = ?`, string(id)).
+		Scan(&r.ID, &r.Cwd, &r.Title, &r.UpdatedAt, &r.Profile, &r.FirstPrompt, &r.LastMessage, &r.LastKind, &r.MessageCount)
 	return r, err
 }
 
 // Sessions lists stored sessions, most recently updated first.
 func (s *Store) Sessions(ctx context.Context) ([]SessionRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, cwd, title, updated_at, profile, first_prompt, last_message, msg_count FROM sessions ORDER BY updated_at DESC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, cwd, title, updated_at, profile, first_prompt, last_message, last_kind, msg_count FROM sessions ORDER BY updated_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -337,7 +357,7 @@ func (s *Store) Sessions(ctx context.Context) ([]SessionRow, error) {
 	var out []SessionRow
 	for rows.Next() {
 		var r SessionRow
-		if err := rows.Scan(&r.ID, &r.Cwd, &r.Title, &r.UpdatedAt, &r.Profile, &r.FirstPrompt, &r.LastMessage, &r.MessageCount); err != nil {
+		if err := rows.Scan(&r.ID, &r.Cwd, &r.Title, &r.UpdatedAt, &r.Profile, &r.FirstPrompt, &r.LastMessage, &r.LastKind, &r.MessageCount); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -359,7 +379,7 @@ func (s *Store) Reset(ctx context.Context, id acp.SessionId) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE session = ?`, string(id)); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET first_prompt = '', last_message = '', msg_count = 0 WHERE id = ?`, string(id)); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET first_prompt = '', last_message = '', last_kind = '', msg_count = 0 WHERE id = ?`, string(id)); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -392,7 +412,7 @@ func (s *Store) Replace(ctx context.Context, id acp.SessionId, updates []acp.Ses
 			lastTitle = info.Title
 		}
 	}
-	var firstPrompt, lastMessage string
+	var firstPrompt, lastMessage, lastKind string
 	var msgCount int
 	for _, m := range msgs {
 		snip := compactSnippet(m.text, maxSnippetRunes)
@@ -405,19 +425,13 @@ func (s *Store) Replace(ctx context.Context, id acp.SessionId, updates []acp.Ses
 		if firstPrompt == "" && m.kind == "user" {
 			firstPrompt = snip
 		}
-		lastMessage = snip
+		lastMessage, lastKind = snip, m.kind
 		msgCount++
 	}
-	if lastTitle != nil {
-		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET title = ?, updated_at = ?, first_prompt = ?, last_message = ?, msg_count = ? WHERE id = ?`,
-			*lastTitle, time.Now().UnixMilli(), firstPrompt, lastMessage, msgCount, string(id)); err != nil {
-			return err
-		}
-	} else {
-		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET first_prompt = ?, last_message = ?, msg_count = ? WHERE id = ?`,
-			firstPrompt, lastMessage, msgCount, string(id)); err != nil {
-			return err
-		}
+	// A replay repeats old history, so it leaves the activity time alone.
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET title = coalesce(?, title), first_prompt = ?, last_message = ?, last_kind = ?, msg_count = ? WHERE id = ?`,
+		lastTitle, firstPrompt, lastMessage, lastKind, msgCount, string(id)); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -441,10 +455,9 @@ func (s *Store) Delete(ctx context.Context, id acp.SessionId) error {
 	return tx.Commit()
 }
 
-// SetTitle updates a stored session's title and timestamp.
+// SetTitle updates a stored session's title.
 func (s *Store) SetTitle(ctx context.Context, id acp.SessionId, title string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?`,
-		title, time.Now().UnixMilli(), string(id))
+	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET title = ? WHERE id = ?`, title, string(id))
 	return err
 }
 
@@ -461,8 +474,7 @@ func (s *Store) Append(ctx context.Context, id acp.SessionId, u acp.SessionUpdat
 		return err
 	}
 	if info := u.SessionInfoUpdate; info != nil && info.Title != nil {
-		_, err = s.db.ExecContext(ctx, `UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?`,
-			*info.Title, time.Now().UnixMilli(), string(id))
+		_, err = s.db.ExecContext(ctx, `UPDATE sessions SET title = ? WHERE id = ?`, *info.Title, string(id))
 	}
 	return err
 }
@@ -481,18 +493,17 @@ func (s *Store) Index(ctx context.Context, id acp.SessionId, kind, text string) 
 	if _, err := tx.ExecContext(ctx, `INSERT INTO messages (session, kind, text) VALUES (?, ?, ?)`, string(id), kind, text); err != nil {
 		return err
 	}
+	first := ""
 	if kind == "user" {
-		_, err = tx.ExecContext(ctx, `UPDATE sessions
-			SET first_prompt = CASE WHEN first_prompt = '' THEN ? ELSE first_prompt END,
-				last_message = ?,
-				msg_count = msg_count + 1
-			WHERE id = ?`, snip, snip, string(id))
-	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE sessions
-			SET last_message = ?,
-				msg_count = msg_count + 1
-			WHERE id = ?`, snip, string(id))
+		first = snip
 	}
+	_, err = tx.ExecContext(ctx, `UPDATE sessions
+		SET first_prompt = CASE WHEN first_prompt = '' THEN ? ELSE first_prompt END,
+			last_message = ?,
+			last_kind = ?,
+			msg_count = msg_count + 1,
+			updated_at = max(updated_at, ?)
+		WHERE id = ?`, first, snip, kind, time.Now().UnixMilli(), string(id))
 	if err != nil {
 		return err
 	}
