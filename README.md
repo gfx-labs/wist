@@ -190,7 +190,7 @@ Permissions: when the agent asks (for example in `--ask` mode) and both stdin an
 - `shift+tab` cycles the permission mode (auto/ask)
 - `/` completion for local commands and the commands towa advertises
 - `@` file completion from git. A mentioned file gets attached as a resource link
-- a multi-line editor with emacs keys, a kill ring, history and bracketed paste
+- a multi-line editor with emacs keys, a kill ring, history and bracketed paste. A paste of 5 or more lines, or 1000 or more characters, shows in the input as `[pasted N lines]` and is sent in full; backspace right after the label removes it, and `/edit` opens the full text
 - vim keys in the input with `input_mode: vim` or `/vim`. Each prompt starts in insert mode, and esc switches to normal mode, which has a block cursor and a mode tag on the input border. Normal mode supports counts; motions `h l j k w b e W B E ge 0 ^ $ f t F T ; , gg G`; operators `d c y` with motions, `dd cc yy` and text objects (`iw aw i" a' i( a{ i[ i<` and similar); `x X D C s S Y p P r ~ J`; `i a I A o O`; `u`, `ctrl+r` and `.`; and visual mode with `v` and `V`. `j`/`k` on the first or last line browse history. Enter sends from either mode. In normal mode, esc interrupts a running turn. Other keys (arrows, ctrl keys) work as in emacs mode, but in normal mode `ctrl+r` redoes instead of searching history
 - mouse wheel and page scrolling, with a terminal title that follows the session title, and `/copy` to copy over OSC 52
 

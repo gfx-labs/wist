@@ -395,6 +395,10 @@ func (u *UI) handleKey(ev *tcell.EventKey) {
 			u.notify("removed image")
 			return
 		}
+		if u.picker == nil && u.deletePasteLabel() {
+			u.updateCompletion()
+			return
+		}
 	}
 	if u.picker != nil {
 		u.pickerKey(ev)
@@ -958,6 +962,6 @@ func (u *UI) finishPaste() {
 			return
 		}
 	}
-	u.ed.Insert(text)
+	u.insertPaste(text)
 	u.updateCompletion()
 }

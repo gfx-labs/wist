@@ -119,7 +119,7 @@ func composeResult(data []byte) string {
 // editInEditor composes the input in $VISUAL/$EDITOR. The command runs
 // through sh so values like "code --wait" work.
 func (u *UI) editInEditor() {
-	path, err := writeComposeFile(u.ed.Text())
+	path, err := writeComposeFile(u.expandPastes(u.ed.Text()))
 	if err != nil {
 		u.notify("editor: " + err.Error())
 		return
@@ -183,5 +183,5 @@ func (u *UI) handleClipboard(ev *tcell.EventClipboard) {
 		u.attach(attachment{name: "clipboard", mime: m, data: data})
 		return
 	}
-	u.ed.Insert(strings.ReplaceAll(string(data), "\r\n", "\n"))
+	u.insertPaste(strings.ReplaceAll(string(data), "\r\n", "\n"))
 }

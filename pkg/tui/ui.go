@@ -95,6 +95,7 @@ type UI struct {
 	ed           editor.Editor
 	pasting      bool
 	pasteBuf     strings.Builder // a paste, inserted when it ends
+	pastes       []pastedText    // long pastes the input shows as labels
 	images       []attachment    // images sent with the next prompt
 	imagesOK     bool            // the agent takes image prompts
 	comp         *completion
@@ -256,6 +257,11 @@ func (u *UI) loop() error {
 		}
 		if u.quit {
 			break
+		}
+		// The input does not change until a paste ends: drawing in between
+		// only slows the paste down.
+		if u.pasting {
+			continue
 		}
 		if fromFuncs {
 			if framePending {
@@ -727,6 +733,7 @@ func (u *UI) submit(text string) {
 		text = "(image)"
 	}
 	u.ed.Remember(text)
+	text = u.expandPastes(text)
 	if strings.HasPrefix(text, "/") && u.localCommand(text) {
 		return
 	}

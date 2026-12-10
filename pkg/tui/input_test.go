@@ -226,6 +226,35 @@ func TestSlashCompletionWithFilepaths(t *testing.T) {
 		}
 	})
 
+	// A long paste shows as a label, and sending expands it.
+	t.Run("large_paste_label", func(t *testing.T) {
+		u.ed.Clear()
+		u.comp = nil
+		paste := func() {
+			u.handleEvent(tcell.NewEventPaste(true))
+			for i := range 6 {
+				typeKeys("line " + string(rune('0'+i)))
+				u.handleKey(tcell.NewEventKey(tcell.KeyEnter, 0, 0))
+			}
+			u.handleEvent(tcell.NewEventPaste(false))
+		}
+		pasted := "line 0\nline 1\nline 2\nline 3\nline 4\nline 5\n"
+		paste()
+		paste()
+		if got := u.ed.Text(); got != "[pasted 6 lines][pasted 6 lines #2]" {
+			t.Fatalf("input = %q", got)
+		}
+		u.handleKey(tcell.NewEventKey(tcell.KeyBackspace2, 0, 0))
+		typeKeys(" see above")
+		if got := u.ed.Text(); got != "[pasted 6 lines] see above" {
+			t.Fatalf("after backspace and typing, input = %q", got)
+		}
+		u.handleKey(tcell.NewEventKey(tcell.KeyEnter, 0, 0))
+		if got := waitPrompt(t, ctx, u, a); got != pasted+" see above" {
+			t.Fatalf("prompt = %q", got)
+		}
+	})
+
 	// Typing a genuine command prefix still opens completion and Enter runs it.
 	t.Run("command_completion_still_works", func(t *testing.T) {
 		u.ed.Clear()
