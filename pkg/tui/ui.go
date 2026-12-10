@@ -85,6 +85,7 @@ type UI struct {
 
 	// session ops
 	prevSession acp.SessionId // where /back returns after /fork or an in-window /btw
+	rewind      *rewindState  // set while the window is on a /rewind fork
 
 	// edit stats; statsSummary is a short form for the status bar
 	editStats    editStats
@@ -800,6 +801,9 @@ func (u *UI) newSessionTurn(text string, atts []attachment) {
 }
 
 func (u *UI) sendPrompt(id acp.SessionId, prompt []acp.ContentBlock) {
+	if u.rewind != nil && u.rewind.at == id {
+		u.rewind = nil // the fork now has turns of its own
+	}
 	go func() {
 		resp, err := u.conn.Prompt(u.ctx, acp.PromptRequest{SessionId: id, Prompt: prompt})
 		u.post(func(u *UI) { u.endTurn(id, resp, err) })

@@ -111,14 +111,20 @@ func (u *UI) needIdle() bool {
 // fork copies the current session and calls done with the new id on the
 // UI goroutine.
 func (u *UI) fork(done func(id acp.SessionId)) {
+	u.forkFrom(u.session, nil, done)
+}
+
+// forkFrom copies source, with meta on the request, and calls done with
+// the new id on the UI goroutine.
+func (u *UI) forkFrom(source acp.SessionId, meta map[string]any, done func(id acp.SessionId)) {
 	if caps := u.init.AgentCapabilities; caps.SessionCapabilities.Fork == nil || !caps.LoadSession {
 		u.info("this agent does not support forking and loading sessions")
 		return
 	}
-	sid, cwd := u.session, u.opts.Cwd
+	cwd := u.opts.Cwd
 	go func() {
 		resp, err := u.conn.UnstableForkSession(u.ctx, acp.UnstableForkSessionRequest{
-			SessionId: acp.UnstableSessionId(sid), Cwd: cwd, McpServers: []acp.UnstableMcpServer{},
+			SessionId: acp.UnstableSessionId(source), Cwd: cwd, McpServers: []acp.UnstableMcpServer{}, Meta: meta,
 		})
 		u.post(func(u *UI) {
 			if err != nil {

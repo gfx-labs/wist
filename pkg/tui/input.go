@@ -166,6 +166,8 @@ var localCommands = []localCmd{
 	{"copy", "copy the last answer to the clipboard"},
 	{"fork", "fork the session and switch to the fork"},
 	{"back", "return to the session before /fork or /btw"},
+	{"rewind", "[turns] continue from before the last turns (default 1), in a fork"},
+	{"forward", "[turns] undo /rewind by that many turns (default 1)"},
 	{"rename", "<title> rename the session"},
 	{"archive", "archive the session"},
 	{"delete", "delete the session (asks first)"},
@@ -786,6 +788,8 @@ func (u *UI) localCommand(text string) bool {
 		u.forkSession()
 	case "back":
 		u.back()
+	case "rewind", "forward":
+		u.rewindCommand(arg, name == "forward")
 	case "rename", "title":
 		id := u.session
 		if rest, ok := strings.CutPrefix(arg, "--id "); ok {

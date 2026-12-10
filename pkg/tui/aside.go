@@ -10,13 +10,19 @@ Question: `
 // supportsForkPrompt reads the towa extension to ACP's fork capability.
 // The flag advertises support, not whether a fork prompt is configured.
 func supportsForkPrompt(fork *acp.SessionForkCapabilities) bool {
+	return forkSetting(fork, "prompt")
+}
+
+// forkSetting reports whether a fork request can carry the towa fork
+// setting name.
+func forkSetting(fork *acp.SessionForkCapabilities, name string) bool {
 	if fork == nil {
 		return false
 	}
 	towa, _ := fork.Meta["towa"].(map[string]any)
 	caps, _ := towa["fork"].(map[string]any)
-	prompt, _ := caps["prompt"].(bool)
-	return prompt
+	ok, _ := caps[name].(bool)
+	return ok
 }
 
 // askAside sends a side question to the fork in either window. The transcript
