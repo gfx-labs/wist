@@ -123,23 +123,27 @@ func TestStoreActivityTime(t *testing.T) {
 	}
 
 	title := "Replayed"
-	for name, op := range map[string]func() error{
-		"Place":    func() error { return st.Place(ctx, "s", "/b", "p") },
-		"SetTitle": func() error { return st.SetTitle(ctx, "s", "Renamed") },
-		"Append": func() error {
+	// In order: the final title is the last one written.
+	for _, op := range []struct {
+		name string
+		run  func() error
+	}{
+		{"Place", func() error { return st.Place(ctx, "s", "/b", "p") }},
+		{"SetTitle", func() error { return st.SetTitle(ctx, "s", "Renamed") }},
+		{"Append", func() error {
 			return st.Append(ctx, "s", acp.SessionUpdate{SessionInfoUpdate: &acp.SessionSessionInfoUpdate{Title: &title}})
-		},
-		"Replace": func() error {
+		}},
+		{"Replace", func() error {
 			return st.Replace(ctx, "s", []acp.SessionUpdate{{SessionInfoUpdate: &acp.SessionSessionInfoUpdate{Title: &title}}},
 				[]message{{kind: "user", text: "old prompt"}, {kind: "agent", text: "old answer"}})
-		},
-		"Remember untimed": func() error { return st.RememberBatch(ctx, []acp.SessionInfo{{SessionId: "s", Cwd: "/b"}}, "p") },
+		}},
+		{"Remember untimed", func() error { return st.RememberBatch(ctx, []acp.SessionInfo{{SessionId: "s", Cwd: "/b"}}, "p") }},
 	} {
-		if err := op(); err != nil {
-			t.Fatalf("%s: %v", name, err)
+		if err := op.run(); err != nil {
+			t.Fatalf("%s: %v", op.name, err)
 		}
 		if got := at("s"); got != then.UnixMilli() {
-			t.Fatalf("%s moved activity time to %d; want %d", name, got, then.UnixMilli())
+			t.Fatalf("%s moved activity time to %d; want %d", op.name, got, then.UnixMilli())
 		}
 	}
 	row, _ := st.Session(ctx, "s")
