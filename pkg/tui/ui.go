@@ -74,8 +74,8 @@ type UI struct {
 	// turn
 	busy      bool
 	turnStart time.Time
-	queue     []string // soft interrupts, sent as one prompt when the turn ends
-	urgent    bool     // the queue is sent with an interruption note after a cancel
+	queue     []string              // soft interrupts, sent as one prompt when the turn ends
+	inflight  map[acp.SessionId]int // prompts sent and not yet answered
 	lastStop  string
 
 	// config, keys and theme
@@ -771,8 +771,10 @@ func (u *UI) startTurn(text string) {
 		u.errorf("no session yet")
 		return
 	}
+	if !u.busy {
+		u.turnStart = time.Now() // a prompt sent during a turn continues it
+	}
 	u.busy = true
-	u.turnStart = time.Now()
 	u.scroll = 0
 	u.lastStop = ""
 	u.sendPrompt(u.session, u.promptBlocks(text))
@@ -811,9 +813,19 @@ func (u *UI) sendPrompt(id acp.SessionId, prompt []acp.ContentBlock) {
 	if u.rewind != nil && u.rewind.at == id {
 		u.rewind = nil // the fork now has turns of its own
 	}
+	if u.inflight == nil {
+		u.inflight = map[acp.SessionId]int{}
+	}
+	u.inflight[id]++
+	start := time.Now()
 	go func() {
 		resp, err := u.conn.Prompt(u.ctx, acp.PromptRequest{SessionId: id, Prompt: prompt})
-		u.post(func(u *UI) { u.endTurn(id, resp, err) })
+		u.post(func(u *UI) {
+			if u.inflight[id]--; u.inflight[id] <= 0 {
+				delete(u.inflight, id)
+			}
+			u.endTurn(id, start, resp, err)
+		})
 	}()
 }
 
@@ -865,17 +877,21 @@ func (u *UI) sessionChanged(s daemon.StoredSession) {
 	}
 }
 
-func (u *UI) endTurn(id acp.SessionId, resp acp.PromptResponse, err error) {
+func (u *UI) endTurn(id acp.SessionId, start time.Time, resp acp.PromptResponse, err error) {
 	if id != u.session {
 		return
 	}
-	u.busy = false
-	elapsed := time.Since(u.turnStart)
-	for _, b := range u.tools {
-		if b.status == acp.ToolCallStatusInProgress || b.status == acp.ToolCallStatusPending {
-			b.status = acp.ToolCallStatusFailed
-			b.finished = time.Now()
-			b.dirty()
+	// A prompt sent during the turn is still running: the turn goes on.
+	running := u.inflight[id] > 0
+	elapsed := time.Since(start)
+	if !running {
+		u.busy = false
+		for _, b := range u.tools {
+			if b.status == acp.ToolCallStatusInProgress || b.status == acp.ToolCallStatusPending {
+				b.status = acp.ToolCallStatusFailed
+				b.finished = time.Now()
+				b.dirty()
+			}
 		}
 	}
 	if err != nil {
@@ -895,11 +911,13 @@ func (u *UI) endTurn(id acp.SessionId, resp acp.PromptResponse, err error) {
 		} else {
 			u.info(msg)
 		}
-		if len(u.queue) == 0 {
+		if len(u.queue) == 0 && !running {
 			u.alert("turn finished: " + msg)
 		}
 	}
-	u.sendQueued()
+	if !running {
+		u.sendQueued()
+	}
 }
 
 func (u *UI) cancelTurn() {

@@ -63,14 +63,10 @@ func TestKeymapOverridesAndConflicts(t *testing.T) {
 }
 
 func TestQueuedPrompt(t *testing.T) {
-	if got := queuedPrompt([]string{"one", "  ", "two\n"}, false); got != "one\n\ntwo" {
+	if got := queuedPrompt([]string{"one", "  ", "two\n"}); got != "one\n\ntwo" {
 		t.Fatalf("%q", got)
 	}
-	if got := queuedPrompt(nil, true); got != "" {
-		t.Fatalf("%q", got)
-	}
-	got := queuedPrompt([]string{"stop, use bun"}, true)
-	if !strings.HasPrefix(got, interruptNote) || !strings.HasSuffix(got, "stop, use bun") {
+	if got := queuedPrompt(nil); got != "" {
 		t.Fatalf("%q", got)
 	}
 }

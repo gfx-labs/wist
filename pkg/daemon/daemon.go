@@ -73,7 +73,7 @@ type session struct {
 	up              *upstream
 	config          []acp.SessionConfigOption
 	modes           *acp.SessionModeState
-	busy            bool
+	prompts         int // pending prompts; the session is busy while there are any
 	turnAutoApprove bool
 	modeGen         uint64
 	deleted         bool // set under d.mu once upstream delete succeeds
@@ -88,8 +88,8 @@ type session struct {
 	quiet  bool
 	replay []acp.SessionUpdate
 	text   textIndex
-	turn   sync.Mutex // orders prompts
-	load   sync.Mutex // orders loads
+	turn   sync.RWMutex // prompts share it; delete takes it alone
+	load   sync.Mutex   // orders loads
 }
 
 // Run listens on o.Socket and serves viewers until ctx ends. It fails when
@@ -343,7 +343,7 @@ func (d *Daemon) reload(profile string) error {
 
 	d.mu.Lock()
 	for _, s := range d.sessions {
-		if s.busy && s.profile == p.Name {
+		if s.prompts > 0 && s.profile == p.Name {
 			d.mu.Unlock()
 			return fmt.Errorf("a turn is running in session %s", s.id)
 		}
@@ -392,7 +392,7 @@ func (d *Daemon) activeSessions() []string {
 	defer d.mu.Unlock()
 	var ids []string
 	for _, s := range d.sessions {
-		if s.busy || len(s.perms) > 0 {
+		if s.prompts > 0 || len(s.perms) > 0 {
 			ids = append(ids, string(s.id))
 		}
 	}
@@ -402,7 +402,7 @@ func (d *Daemon) activeSessions() []string {
 
 // fill copies the session's live state into r.
 func (s *session) fill(r *StoredSession) {
-	r.Busy, r.Viewers, r.Waiting = s.busy, len(s.viewers), len(s.perms)
+	r.Busy, r.Viewers, r.Waiting = s.prompts > 0, len(s.viewers), len(s.perms)
 }
 
 // changedLocked tells the watchers about s's current state. d.mu must be
@@ -628,7 +628,7 @@ func (d *Daemon) syncTurnAutoApproveLocked(s *session, wasAuto bool) {
 		s.turnAutoApprove = false
 		return
 	}
-	if !wasAuto && (s.busy || len(s.perms) > 0) {
+	if !wasAuto && (s.prompts > 0 || len(s.perms) > 0) {
 		s.turnAutoApprove = true
 		autoApprovePendingLocked(s)
 	}

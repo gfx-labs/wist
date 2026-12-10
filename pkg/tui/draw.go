@@ -309,9 +309,6 @@ func (u *UI) workingLine() render.Line {
 	} else if b != nil && b.kind == kindAgent {
 		verb = "writing"
 	}
-	if u.urgent {
-		verb = "interrupting"
-	}
 	l := render.Line{{Text: spinner() + " ", St: render.StAccent}, {Text: verb + "…", St: render.StAccent.Italic(true)}, {Text: " " + fmtDuration(el), St: render.StDim}, {Text: "  esc to interrupt", St: render.StFaint}}
 	if n := len(u.queue); n > 0 {
 		l = append(l, render.Span{Text: fmt.Sprintf("  %d queued", n), St: render.StYellow})
@@ -343,8 +340,6 @@ func (u *UI) drawInput(top, w int, rows []string) {
 	switch {
 	case len(u.perms) > 0:
 		border, label = render.StYellow, " permission needed "
-	case u.urgent:
-		border, label = render.StYellow, " interrupting… "
 	case u.busy && u.ed.Mode() == editor.ModeInsert:
 		border, label = render.StAccent, " enter queues · ctrl+c interrupts "
 	case u.busy:

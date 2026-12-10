@@ -546,16 +546,19 @@ func (v *viewer) ResumeSession(ctx context.Context, p acp.ResumeSessionRequest) 
 	return resp, nil
 }
 
-// Prompt runs a turn. Prompts to one session run in arrival order, and a
-// turn keeps running when the viewer that sent it disconnects.
+// Prompt runs a turn, and a turn keeps running when the viewer that sent it
+// disconnects. A prompt sent while another is pending goes to the agent
+// right away: the agent decides what happens to the running turn. agy, for
+// one, keeps a turn open while a background command runs and ends it when
+// the next prompt arrives.
 func (v *viewer) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptResponse, error) {
 	d := v.d
 	s, err := v.session(p.SessionId)
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
-	s.turn.Lock()
-	defer s.turn.Unlock()
+	s.turn.RLock()
+	defer s.turn.RUnlock()
 	d.mu.Lock()
 	if s.deleted {
 		d.mu.Unlock()
@@ -567,8 +570,10 @@ func (v *viewer) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	}
 	d.mu.Lock()
 	up := s.up
-	s.busy = true
-	s.turnAutoApprove = false
+	if s.prompts == 0 {
+		s.turnAutoApprove = false
+	}
+	s.prompts++
 	d.changedLocked(s)
 	// The agent does not echo the prompt, so the other viewers see it
 	// here, and the store keeps it for replay.
@@ -581,8 +586,10 @@ func (v *viewer) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	d.mu.Unlock()
 	resp, err := up.conn.Prompt(context.WithoutCancel(ctx), p)
 	d.mu.Lock()
-	s.busy = false
-	s.turnAutoApprove = false
+	s.prompts--
+	if s.prompts == 0 {
+		s.turnAutoApprove = false
+	}
 	d.flushLocked(s)
 	cwd, prof := s.cwd, s.profile
 	d.mu.Unlock()
@@ -636,7 +643,7 @@ func (v *viewer) SetSessionConfigOption(ctx context.Context, p acp.SetSessionCon
 	isMode, wantAuto, valid = requestedModeAuto(s.config, s.modes, p)
 	if isMode && valid {
 		wasAuto := isAutoMode(s.config, s.modes)
-		if !wasAuto && wantAuto && (s.busy || len(s.perms) > 0) {
+		if !wasAuto && wantAuto && (s.prompts > 0 || len(s.perms) > 0) {
 			s.modeGen++
 			gen = s.modeGen
 			s.turnAutoApprove = true
@@ -689,7 +696,7 @@ func (v *viewer) SetSessionMode(ctx context.Context, p acp.SetSessionModeRequest
 	}
 	if wantAuto, valid := requestedLegacyModeAuto(s.config, s.modes, p.ModeId); valid {
 		wasAuto := isAutoMode(s.config, s.modes)
-		if !wasAuto && wantAuto && (s.busy || len(s.perms) > 0) {
+		if !wasAuto && wantAuto && (s.prompts > 0 || len(s.perms) > 0) {
 			s.modeGen++
 			gen = s.modeGen
 			s.turnAutoApprove = true

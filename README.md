@@ -63,7 +63,7 @@ Session listing and loading, fork, rename, archive, and delete depend on what th
 The first wist window starts the daemon in the background, and later windows connect to it. The daemon runs one agent process per profile in use and serves ACP on a unix socket: `--socket`, else `$WIST_SOCKET`, else `$XDG_RUNTIME_DIR/wist/daemon.sock`. Pass `--socket` or set `WIST_SOCKET` to run a separate daemon.
 
 - A turn keeps running when the window that started it closes. `wist --resume <id or title>` attaches again.
-- Several windows can open one session. Each one sees the others' prompts and output, prompts run in the order they arrive, and a permission request goes to every window, where the first answer wins.
+- Several windows can open one session. Each one sees the others' prompts and output, a prompt sent during a turn goes to the agent right away, and a permission request goes to every window, where the first answer wins.
 - Every session's updates are stored in SQLite (`$XDG_STATE_HOME/wist/daemon.db`), so attaching replays from the daemon instead of from the agent. Messages are indexed for full text search.
 - A client names its profile in `initialize` with `{"_meta": {"wist/profile": "agy"}}`; without it the daemon uses the default profile (`wist daemon --profile`, else the config's). `_wist/reload` restarts that connection's profile's agent. `_wist/sessions` rows carry a `profile` field.
 - Other ACP clients, such as a web UI, connect to the same socket. Besides ACP, the daemon answers `_wist/sessions` (stored sessions with busy state and viewer count), `_wist/search` (`{"query": "...", "limit": n, "sessionId": "..."}`, sessionId optional), `_wist/reload`, `_wist/shutdown` and `_wist/watch`, after which the connection gets a `_wist/session` notification whenever a session's title, busy state, viewers or pending permission requests change.
@@ -142,7 +142,7 @@ Permissions: when the agent asks (for example in `--ask` mode) and both stdin an
 - collapsed reasoning (`ctrl+t` shows it in full)
 - a plan panel: a sidebar on wide terminals, inline on narrow ones (`alt+p`)
 - a permission card with the diff or input, answered with `y` / `a` / `n`, the arrow keys or enter
-- soft interrupt: enter during a turn queues the message and sends everything queued as one prompt when the turn ends. `shift+enter` interrupts and sends right away. `esc` or `ctrl+c` interrupts
+- soft interrupt: enter during a turn queues the message and sends everything queued as one prompt when the turn ends. `shift+enter` sends it and anything queued right away, and the agent decides what happens to the running turn: towa cancels it, while agy ends it and keeps its background commands running. `esc` or `ctrl+c` interrupts
 - code blocks get a `⧉ copy` button as soon as they finish. Click it, press `alt+1..9`, or run `/copy-code [n]`
 - click and drag in the transcript to select text, which is copied on release
 - `alt+/` or `/search` searches the transcript

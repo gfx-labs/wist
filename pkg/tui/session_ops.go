@@ -18,32 +18,21 @@ import (
 
 // --- soft interrupt -----------------------------------------------------
 
-// interruptNote prefixes an urgent message so the model knows its previous
-// turn was cut short on purpose.
-const interruptNote = "[The user interrupted your previous turn to send this message. Take it into account and continue from where you were if it still makes sense.]\n\n"
-
 // queuedPrompt merges the messages typed during a turn into one prompt.
-// ACP has no steering field (towa's design notes say so too), so the
-// best a client can do is send them together as soon as the turn ends.
-func queuedPrompt(queue []string, urgent bool) string {
+func queuedPrompt(queue []string) string {
 	var parts []string
 	for _, q := range queue {
 		if q = strings.TrimSpace(q); q != "" {
 			parts = append(parts, q)
 		}
 	}
-	if len(parts) == 0 {
-		return ""
-	}
-	text := strings.Join(parts, "\n\n")
-	if urgent {
-		text = interruptNote + text
-	}
-	return text
+	return strings.Join(parts, "\n\n")
 }
 
-// submitEditor sends the editor's text. urgent, during a turn, cancels
-// the turn and sends right after it stops.
+// submitEditor sends the editor's text. urgent, during a turn, sends it
+// and anything queued now instead of when the turn ends. The agent decides
+// what happens to the running turn: towa cancels it, and agy ends it but
+// keeps its background commands running.
 func (u *UI) submitEditor(urgent bool) {
 	// A trailing backslash continues the line, as in a shell.
 	if n := len(u.ed.Buf); !urgent && n > 0 && u.ed.Cur == n && u.ed.Buf[n-1] == '\\' {
@@ -54,28 +43,21 @@ func (u *UI) submitEditor(urgent bool) {
 	}
 	text := u.ed.Text()
 	u.ed.Clear()
-	if urgent && strings.TrimSpace(text) == "" && len(u.queue) > 0 {
-		// Promote what is already queued.
-		u.urgent = true
-		u.cancelTurn()
-		return
-	}
 	u.submit(text)
-	if urgent && u.busy && len(u.queue) > 0 {
-		u.urgent = true
-		u.cancelTurn()
-		u.notify("interrupting to send now…")
+	// With no session yet the first prompt is still creating it.
+	if urgent && u.busy && u.session != "" {
+		u.sendQueued()
 	}
 }
 
-// sendQueued runs after a turn ends: everything queued goes out as one
-// prompt.
+// sendQueued sends everything queued as one prompt, after a turn ends or
+// on an urgent send.
 func (u *UI) sendQueued() {
 	if len(u.queue) == 0 {
 		return
 	}
-	text := queuedPrompt(u.queue, u.urgent)
-	u.queue, u.urgent = nil, false
+	text := queuedPrompt(u.queue)
+	u.queue = nil
 	var moved []*block
 	kept := u.blocks[:0]
 	for _, b := range u.blocks {

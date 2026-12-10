@@ -496,6 +496,39 @@ func TestCancelAfterToolUpdate(t *testing.T) {
 	}
 }
 
+// TestPromptDuringTurn checks a prompt sent while a turn runs reaches the
+// agent then, not when the turn ends.
+func TestPromptDuringTurn(t *testing.T) {
+	dir := t.TempDir()
+	socket, stop := startDaemon(t, dir)
+	defer stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	v := connectViewer(t, socket, true)
+	ns, err := v.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := make(chan error, 1)
+	go func() {
+		resp, err := v.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("wait for cancel")})
+		if err == nil && resp.StopReason != acp.StopReasonCancelled {
+			err = fmt.Errorf("first turn ended with %s", resp.StopReason)
+		}
+		first <- err
+	}()
+	v.waitFor(t, "tool: run wait for cancel")
+	if _, err := v.conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: prompt("x")}); err != nil {
+		t.Fatalf("second prompt during the turn: %v", err)
+	}
+	if err := v.conn.Cancel(ctx, acp.CancelNotification{SessionId: ns.SessionId}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestViewersShareSession(t *testing.T) {
 	dir := t.TempDir()
 	socket, stop := startDaemon(t, dir)

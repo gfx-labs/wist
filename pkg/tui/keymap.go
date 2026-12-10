@@ -26,7 +26,7 @@ var actions []action
 func init() {
 	actions = []action{
 		{"submit", "send (queued until the turn ends if one is running)", []string{"enter"}, func(u *UI) { u.submitEditor(false) }},
-		{"urgent_submit", "newline, or during a turn: interrupt and send now", []string{"shift+enter", "alt+enter"}, func(u *UI) {
+		{"urgent_submit", "newline, or during a turn: send now, with anything queued", []string{"shift+enter", "alt+enter"}, func(u *UI) {
 			if u.busy {
 				u.submitEditor(true)
 			} else {
