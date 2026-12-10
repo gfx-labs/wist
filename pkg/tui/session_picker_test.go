@@ -16,6 +16,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	acp "github.com/gfx-labs/go-acp"
+	"github.com/gfx-labs/wist/pkg/agent"
 	"github.com/gfx-labs/wist/pkg/daemon"
 	"github.com/gfx-labs/wist/pkg/render"
 )
@@ -39,10 +40,11 @@ type pickerTestAgent struct {
 	previews     map[acp.SessionId]daemon.PreviewResponse
 	previewCalls []acp.SessionId
 
-	loaded   []acp.SessionId
-	deleted  []acp.SessionId
-	archived []acp.SessionId
-	renamed  map[acp.SessionId]string
+	loaded      []acp.SessionId
+	initProfile string // profile named in initialize
+	deleted     []acp.SessionId
+	archived    []acp.SessionId
+	renamed     map[acp.SessionId]string
 }
 
 func (a *pickerTestAgent) ListSessions(ctx context.Context, _ acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {
@@ -61,6 +63,13 @@ func (a *pickerTestAgent) ListSessions(ctx context.Context, _ acp.ListSessionsRe
 	out := make([]acp.SessionInfo, len(a.upstreamSessions))
 	copy(out, a.upstreamSessions)
 	return acp.ListSessionsResponse{Sessions: out}, nil
+}
+
+func (a *pickerTestAgent) Initialize(_ context.Context, p acp.InitializeRequest) (acp.InitializeResponse, error) {
+	a.mu.Lock()
+	a.initProfile, _ = p.Meta[daemon.ProfileMeta].(string)
+	a.mu.Unlock()
+	return acp.InitializeResponse{AgentCapabilities: acp.AgentCapabilities{LoadSession: true}}, nil
 }
 
 func (a *pickerTestAgent) LoadSession(_ context.Context, req acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
@@ -1024,5 +1033,72 @@ func TestSessionPickerTickCadence(t *testing.T) {
 	}
 	if sp.notice != "" {
 		t.Fatalf("expired notice not cleared: %q", sp.notice)
+	}
+}
+
+// TestResumeOtherProfileOpensPane checks that another profile's session,
+// opened from the picker or by /resume, goes to a pane on its profile
+// instead of failing to load in this window's agent.
+func TestResumeOtherProfileOpensPane(t *testing.T) {
+	cwd := "/work/wist"
+	a := &pickerTestAgent{storedSessions: []daemon.StoredSession{
+		{SessionRow: daemon.SessionRow{ID: "agy-1", Cwd: "/work/other", Title: "Gemini research", Profile: "agy", UpdatedAt: time.Now().UnixMilli()}},
+		{SessionRow: daemon.SessionRow{ID: "towa-1", Cwd: cwd, Title: "Towa work", Profile: "towa", UpdatedAt: time.Now().Add(-time.Hour).UnixMilli()}},
+	}}
+	u, sc := newPickerTestUI(t, cwd, a)
+	spawned := filepath.Join(t.TempDir(), "spawned")
+	u.opts.Profile = agent.Profile{Name: "towa", Command: []string{"towa"}}
+	u.cfg.Profiles = map[string]agent.Profile{"towa": u.opts.Profile, "agy": {Name: "agy", Command: []string{"agy", "acp"}}}
+	u.cfg.SpawnHook = "echo {cmd} >> " + spawned
+	readSpawned := func() string {
+		b, _ := os.ReadFile(spawned)
+		return string(b)
+	}
+
+	u.pickSession()
+	waitUntil(t, u, func() bool { return u.sp.localDone && u.sp.upstreamDone }, "load")
+	u.sp.scope = scopeAll
+	u.sp.rebuild(cwd, "agy-1")
+	u.draw()
+	if out := screenText(sc); !strings.Contains(out, "agy · ") {
+		t.Fatalf("row of the agy session shows no profile badge:\n%s", out)
+	}
+	u.spStartRename()
+	if u.sp.mode == spModeRename {
+		t.Fatal("rename of another profile's session must be refused")
+	}
+	u.spConfirmOpen()
+	if got := readSpawned(); !strings.Contains(got, "--cwd /work/other") || !strings.Contains(got, "--profile agy --resume agy-1") {
+		t.Fatalf("picker open spawned %q", got)
+	}
+
+	if u.resumeRef("gemini", u.init) {
+		t.Fatal("resumeRef loaded another profile's session in this window")
+	}
+	waitUntil(t, u, func() bool { return strings.Count(readSpawned(), "--resume agy-1") == 2 }, "/resume pane")
+	go u.resumeRef("towa-1", u.init)
+	waitUntil(t, u, func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return len(a.loaded) > 0
+	}, "LoadSession")
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.loaded) != 1 || a.loaded[0] != "towa-1" {
+		t.Fatalf("loaded %v; want only towa-1", a.loaded)
+	}
+	a.loaded = nil
+	a.mu.Unlock()
+
+	// wist --resume <ref> on another profile's session starts the window on it.
+	go u.connect(u.ctx, "Gemini research", "", false)
+	waitUntil(t, u, func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return len(a.loaded) > 0
+	}, "LoadSession on startup")
+	a.mu.Lock()
+	if a.initProfile != "agy" || u.opts.Profile.Name != "agy" || a.loaded[0] != "agy-1" {
+		t.Fatalf("startup resume: initialize profile %q, window profile %q, loaded %v", a.initProfile, u.opts.Profile.Name, a.loaded)
 	}
 }

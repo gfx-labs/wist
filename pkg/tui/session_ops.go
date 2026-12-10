@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+	"encoding/json/v2"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,6 +12,7 @@ import (
 
 	acp "github.com/gfx-labs/go-acp"
 	"github.com/gfx-labs/wist/pkg/agent"
+	"github.com/gfx-labs/wist/pkg/daemon"
 	"github.com/gfx-labs/wist/pkg/sessions"
 )
 
@@ -147,6 +150,10 @@ func (u *UI) forkSession() {
 // title, in any working directory. Several matches open a picker of them.
 // It runs off the UI goroutine.
 func (u *UI) resumeRef(ref string, init acp.InitializeResponse) bool {
+	if profile, target := u.foreignOwner(u.ctx, ref, u.opts.Profile.Name); profile != "" {
+		u.post(func(u *UI) { u.resumeInProfile(profile, target) })
+		return false
+	}
 	if init.AgentCapabilities.SessionCapabilities.List == nil {
 		return u.loadSession(acp.SessionId(ref))
 	}
@@ -169,6 +176,70 @@ func (u *UI) resumeRef(ref string, init acp.InitializeResponse) bool {
 		})
 		return false
 	}
+}
+
+// foreignOwner looks ref up in the daemon's stored sessions of every
+// profile, as resumeRef matches it. When the matches all belong to one
+// profile other than current, it returns that profile and the session to
+// resume there: the match itself when there is one, else ref.
+func (u *UI) foreignOwner(ctx context.Context, ref, current string) (string, acp.SessionInfo) {
+	raw, err := u.conn.SendExtensionRequest(ctx, daemon.MethodSessions, map[string]any{})
+	if err != nil {
+		return "", acp.SessionInfo{}
+	}
+	var resp struct {
+		Sessions []daemon.StoredSession `json:"sessions"`
+	}
+	if json.Unmarshal(raw, &resp) != nil {
+		return "", acp.SessionInfo{}
+	}
+	owner := make(map[acp.SessionId]string, len(resp.Sessions))
+	infos := make([]acp.SessionInfo, 0, len(resp.Sessions))
+	for _, s := range resp.Sessions {
+		title := s.Title
+		infos = append(infos, acp.SessionInfo{SessionId: acp.SessionId(s.ID), Cwd: s.Cwd, Title: &title})
+		owner[acp.SessionId(s.ID)] = s.Profile
+	}
+	found := sessions.Find(infos, ref)
+	if len(found) == 0 {
+		return "", acp.SessionInfo{}
+	}
+	profile := owner[found[0].SessionId]
+	for _, s := range found[1:] {
+		if owner[s.SessionId] != profile {
+			return "", acp.SessionInfo{}
+		}
+	}
+	if profile == "" || profile == current {
+		return "", acp.SessionInfo{}
+	}
+	if len(found) == 1 {
+		return profile, found[0]
+	}
+	return profile, acp.SessionInfo{SessionId: acp.SessionId(ref)}
+}
+
+// resumeInProfile opens s in a new pane on profile, the profile whose
+// agent owns it; this window's agent cannot load it.
+func (u *UI) resumeInProfile(profile string, s acp.SessionInfo) {
+	if _, ok := u.cfg.Profiles[profile]; !ok {
+		u.errorf("session %s belongs to profile %q, which is not configured", s.SessionId, profile)
+		return
+	}
+	cwd := s.Cwd
+	if cwd == "" {
+		cwd = u.opts.Cwd
+	}
+	args := u.profileArgs(profile, cwd, "--resume", string(s.SessionId))
+	if !u.canSpawn() {
+		u.info(fmt.Sprintf("session %s belongs to profile %s; open it with: %s", s.SessionId, profile, shellJoin(append([]string{"wist"}, args...))))
+		return
+	}
+	if err := u.spawnPane(args); err != nil {
+		u.errorf("resume: %v", err)
+		return
+	}
+	u.notify(fmt.Sprintf("opened %s in a new pane on profile %s", s.SessionId, profile))
 }
 
 // attachSession loads s, moving the window to the session's working
@@ -282,9 +353,13 @@ func (u *UI) confirmDelete(id acp.SessionId, label string) {
 // childArgs are the wist arguments that recreate this window's agent setup
 // in another process.
 func (u *UI) childArgs(extra ...string) []string {
-	o := u.opts
-	args := []string{"--cwd", o.Cwd, "--socket", o.Socket, "--profile", o.Profile.Name}
-	if o.NoMouse {
+	return u.profileArgs(u.opts.Profile.Name, u.opts.Cwd, extra...)
+}
+
+// profileArgs are the wist arguments for a window on profile in cwd.
+func (u *UI) profileArgs(profile, cwd string, extra ...string) []string {
+	args := []string{"--cwd", cwd, "--socket", u.opts.Socket, "--profile", profile}
+	if u.opts.NoMouse {
 		args = append(args, "--no-mouse")
 	}
 	return append(args, extra...)

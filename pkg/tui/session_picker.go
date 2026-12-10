@@ -1428,6 +1428,10 @@ func (u *UI) spConfirmOpen() {
 		Cwd:       entry.Cwd,
 	}
 	u.closeSessionPicker()
+	if p := u.foreignProfile(entry); p != "" {
+		u.resumeInProfile(p, info)
+		return
+	}
 	if u.busy {
 		u.notify("wait for the turn to end first")
 		return
@@ -1491,6 +1495,25 @@ func (u *UI) spUpdateTitle(id acp.SessionId, title string) {
 	}
 }
 
+// foreignProfile returns e's profile when it is not this window's, ""
+// otherwise. Sessions only the agent listed belong to this window's.
+func (u *UI) foreignProfile(e *sessionEntry) string {
+	if e.Profile != "" && e.Profile != u.opts.Profile.Name {
+		return e.Profile
+	}
+	return ""
+}
+
+// spRefuseForeign reports whether e belongs to another profile, whose
+// agent this window cannot ask to act on it, and says so.
+func (u *UI) spRefuseForeign(e *sessionEntry, action string) bool {
+	p := u.foreignProfile(e)
+	if p != "" {
+		u.sp.setNotice(fmt.Sprintf("belongs to profile %s; open it to %s it there", p, action))
+	}
+	return p != ""
+}
+
 func (u *UI) spStartDelete() {
 	sp := u.sp
 	if sp == nil {
@@ -1501,7 +1524,7 @@ func (u *UI) spStartDelete() {
 		return
 	}
 	entry := sp.selectedEntry()
-	if entry == nil {
+	if entry == nil || u.spRefuseForeign(entry, "delete") {
 		return
 	}
 	sp.mode = spModeDeleteConfirm
@@ -1551,7 +1574,7 @@ func (u *UI) spArchiveSelected() {
 		return
 	}
 	entry := sp.selectedEntry()
-	if entry == nil {
+	if entry == nil || u.spRefuseForeign(entry, "archive") {
 		return
 	}
 	id := entry.ID
@@ -1595,7 +1618,7 @@ func (u *UI) spStartRename() {
 		return
 	}
 	entry := sp.selectedEntry()
-	if entry == nil {
+	if entry == nil || u.spRefuseForeign(entry, "rename") {
 		return
 	}
 	sp.mode = spModeRename

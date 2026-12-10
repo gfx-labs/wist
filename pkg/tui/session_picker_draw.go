@@ -403,6 +403,14 @@ func (u *UI) drawSessionRow(
 		dimSt := rowSt.Foreground(render.CDim)
 		faintSt := rowSt.Foreground(render.CFaint)
 
+		// Another profile's session comes first: enter opens it in a pane there.
+		if p := u.foreignProfile(e); p != "" && x < rightLimit {
+			x = render.DrawStr(sc, x, sy, rightLimit, render.Truncate(p, max(1, rightLimit-x)), rowSt.Foreground(render.COrange).Bold(true))
+			if x+3 <= rightLimit {
+				x = render.DrawStr(sc, x, sy, rightLimit, " · ", faintSt)
+			}
+		}
+
 		if x < rightLimit {
 			isHere := sp.scope != scopeHere && sameProject(u.opts.Cwd, e.Cwd, sp.gitCache)
 			hereBadge := ""
@@ -615,8 +623,11 @@ func (u *UI) drawSessionPreview(x0, y0, w, h int) {
 		}
 	}
 
-	// Header row 1: Metadata strip (dir · branch · N msgs · last activity · id:<shortID>).
+	// Header row 1: Metadata strip (profile · dir · branch · N msgs · last activity · id:<shortID>).
 	var metaParts []string
+	if entry.Profile != "" {
+		metaParts = append(metaParts, "profile "+entry.Profile)
+	}
 	if entry.Cwd != "" {
 		metaParts = append(metaParts, "📁 "+compactDir(entry.Cwd, max(12, pw/2)))
 	}

@@ -295,6 +295,26 @@ func (u *UI) connect(ctx context.Context, resume acp.SessionId, prompt string, a
 	if u.ctx == nil {
 		u.ctx = ctx
 	}
+	if resume != "" {
+		// Only the owning profile's agent can load a session, so a window
+		// resuming another profile's session starts on that profile.
+		if p, s := u.foreignOwner(ctx, string(resume), u.opts.Profile.Name); p != "" {
+			if prof, ok := u.cfg.Profiles[p]; ok && prof.Validate() == nil {
+				done := make(chan struct{})
+				u.post(func(u *UI) {
+					u.opts.Profile = prof
+					u.info(fmt.Sprintf("session %s belongs to profile %s; using it", s.SessionId, p))
+					close(done)
+				})
+				select {
+				case <-done:
+				case <-ctx.Done():
+					return
+				}
+				resume = s.SessionId
+			}
+		}
+	}
 	title := "wist"
 	init, err := u.conn.Initialize(ctx, acp.InitializeRequest{
 		Meta:            map[string]any{daemon.ProfileMeta: u.opts.Profile.Name},
