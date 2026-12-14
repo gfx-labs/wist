@@ -366,6 +366,9 @@ func (u *UI) connect(ctx context.Context, resume acp.SessionId, prompt string, a
 	// opening and quitting wist stores nothing. The options a session of
 	// this profile last offered let the pickers work before then.
 	u.fetchOptionTemplate()
+	if model := u.opts.Model; model != "" && resume == "" {
+		u.post(func(u *UI) { u.holdModel(model) })
+	}
 	if prompt != "" {
 		if aside && resume != "" {
 			u.post(func(u *UI) { u.askAside(prompt) })
@@ -400,21 +403,36 @@ func (u *UI) reloadAgent() {
 // fetchOptionTemplate shows the profile's last offered config options
 // while the window has no session. It runs off the UI goroutine.
 func (u *UI) fetchOptionTemplate() {
-	raw, err := u.conn.SendExtensionRequest(u.ctx, daemon.MethodOptions, map[string]any{})
+	opts, err := u.profileOptions("")
 	if err != nil {
 		return // an older daemon; the pickers wait for the session
+	}
+	u.post(func(u *UI) {
+		if u.session == "" && u.options == nil {
+			u.options = opts
+		}
+	})
+}
+
+// profileOptions returns the config options a profile's sessions last
+// offered, the window's own profile when profile is empty. It runs off the
+// UI goroutine.
+func (u *UI) profileOptions(profile string) ([]acp.SessionConfigOption, error) {
+	params := map[string]any{}
+	if profile != "" {
+		params["profile"] = profile
+	}
+	raw, err := u.conn.SendExtensionRequest(u.ctx, daemon.MethodOptions, params)
+	if err != nil {
+		return nil, err
 	}
 	var r struct {
 		ConfigOptions []acp.SessionConfigOption `json:"configOptions"`
 	}
-	if json.Unmarshal(raw, &r) != nil {
-		return
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return nil, err
 	}
-	u.post(func(u *UI) {
-		if u.session == "" && u.options == nil {
-			u.options = r.ConfigOptions
-		}
-	})
+	return r.ConfigOptions, nil
 }
 
 // createSession creates a session and sets the options picked before it
@@ -984,9 +1002,17 @@ func (u *UI) option(match func(id string, cat acp.SessionConfigOptionCategory) b
 }
 
 func (u *UI) modelOption() *acp.SessionConfigOptionSelect {
-	return u.option(func(id string, c acp.SessionConfigOptionCategory) bool {
-		return c == acp.SessionConfigOptionCategoryModel || id == "model"
-	})
+	return modelIn(u.options)
+}
+
+// modelIn finds the model option among opts.
+func modelIn(opts []acp.SessionConfigOption) *acp.SessionConfigOptionSelect {
+	for _, o := range opts {
+		if s := o.Select; s != nil && (s.Id == "model" || s.Category != nil && *s.Category == acp.SessionConfigOptionCategoryModel) {
+			return s
+		}
+	}
+	return nil
 }
 
 func (u *UI) modeOption() *acp.SessionConfigOptionSelect {

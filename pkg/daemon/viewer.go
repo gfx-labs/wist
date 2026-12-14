@@ -31,10 +31,11 @@ const (
 	// MethodProfiles lists the profile names and the default profile:
 	// {"profiles": ["agy", "towa"], "default": "towa"}.
 	MethodProfiles = "_wist/profiles"
-	// MethodOptions returns the config options the connection's profile
-	// last offered for a session, {"configOptions": [...]}, so a client
-	// can pick values before it creates a session. Apply them with
-	// session/set_config_option once the session exists.
+	// MethodOptions returns the config options the connection's profile,
+	// or the one named by {"profile": "agy"}, last offered for a session,
+	// {"configOptions": [...]}, so a client can pick values before it
+	// creates a session. Apply them with session/set_config_option once
+	// the session exists.
 	MethodOptions = "_wist/options"
 	// MethodWatch subscribes the connection to MethodSessionChanged.
 	MethodWatch = "_wist/watch"
@@ -959,10 +960,20 @@ func (v *viewer) profiles(context.Context, string, jsontext.Value) (any, *acp.Re
 	return map[string]any{"profiles": names, "default": def.Name}, nil
 }
 
-func (v *viewer) options(ctx context.Context, _ string, _ jsontext.Value) (any, *acp.RequestError) {
-	prof, err := v.d.resolve(v.getProfile())
+func (v *viewer) options(ctx context.Context, _ string, params jsontext.Value) (any, *acp.RequestError) {
+	p, rerr := decode[struct {
+		Profile string `json:"profile,omitzero"`
+	}](params)
+	if rerr != nil {
+		return nil, rerr
+	}
+	name := p.Profile
+	if name == "" {
+		name = v.getProfile()
+	}
+	prof, err := v.d.resolve(name)
 	if err != nil {
-		return nil, acp.NewInternalError(map[string]any{"error": err.Error()})
+		return nil, acp.NewInvalidParams(map[string]any{"error": err.Error()})
 	}
 	opts, err := v.d.store.Options(ctx, prof.Name)
 	if err != nil {

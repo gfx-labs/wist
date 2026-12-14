@@ -712,6 +712,10 @@ func TestProfilesShareDaemon(t *testing.T) {
 	if raw, err := a.conn.SendExtensionRequest(ctx, MethodOptions, map[string]any{}); err != nil || string(raw) != `{"configOptions":[]}` {
 		t.Fatalf("options of one before a session: %s %v", raw, err)
 	}
+	// A window can read another profile's options, for the model picker.
+	if raw, err := a.conn.SendExtensionRequest(ctx, MethodOptions, map[string]any{"profile": "two"}); err != nil || !strings.Contains(string(raw), `"name":"two"`) {
+		t.Fatalf("options of two from one: %s %v", raw, err)
+	}
 	raw, err = Request(ctx, socket, MethodProfiles, map[string]any{})
 	if err != nil || !strings.Contains(string(raw), `"default":"one"`) {
 		t.Fatalf("profiles: %s %v", raw, err)

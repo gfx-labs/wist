@@ -56,13 +56,7 @@ func init() {
 		{"cycle_mode", "cycle the permission mode", []string{"shift+tab"}, (*UI).cycleMode},
 		{"history_search", "search prompt history", []string{"ctrl+r"}, (*UI).pickHistory},
 		{"session_picker", "pick a stored session", []string{"ctrl+s"}, (*UI).pickSession},
-		{"model_picker", "pick the model", []string{"ctrl+g", "alt+m"}, func(u *UI) {
-			if m := u.modelOption(); m != nil {
-				u.pickOption(m)
-			} else {
-				u.noOption("model")
-			}
-		}},
+		{"model_picker", "pick the model, or one of another profile's to hand off to", []string{"ctrl+g", "alt+m"}, (*UI).pickModel},
 		{"theme_picker", "pick a color theme", nil, (*UI).pickTheme},
 		{"expand_last", "expand the last tool output", []string{"ctrl+o"}, (*UI).toggleLastTool},
 		{"expand_all", "expand all tool output", []string{"alt+e"}, func(u *UI) { u.expandAll = !u.expandAll }},

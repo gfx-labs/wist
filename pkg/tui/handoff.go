@@ -9,8 +9,106 @@ import (
 	"strings"
 	"time"
 
+	acp "github.com/gfx-labs/go-acp"
 	"github.com/gfx-labs/wist/pkg/daemon"
 )
+
+// handoffPrefix marks a model picker value that belongs to another
+// profile: handoffPrefix + profile + "\x00" + model.
+const handoffPrefix = "\x00handoff\x00"
+
+// pickModel lists this agent's models, which switch in place, and then
+// the other profiles' models, which hand the session off to that profile.
+// The other profiles' lists are the ones their sessions last offered.
+func (u *UI) pickModel() {
+	own := u.modelOption()
+	current := u.opts.Profile.Name
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(u.cfg.Profiles)) {
+		if name != current {
+			names = append(names, name)
+		}
+	}
+	if u.conn == nil || len(names) == 0 {
+		if own == nil {
+			u.noOption("model")
+			return
+		}
+		u.pickOption(own)
+		return
+	}
+	go func() {
+		others := map[string]*acp.SessionConfigOptionSelect{}
+		for _, name := range names {
+			// A profile no session has used yet has no list.
+			if opts, err := u.profileOptions(name); err == nil {
+				if m := modelIn(opts); m != nil {
+					others[name] = m
+				}
+			}
+		}
+		u.post(func(u *UI) { u.openModelPicker(u.modelOption(), names, others) })
+	}()
+}
+
+func (u *UI) openModelPicker(own *acp.SessionConfigOptionSelect, names []string, others map[string]*acp.SessionConfigOptionSelect) {
+	var items []pickItem
+	sel := 0
+	if own != nil {
+		for _, c := range selectChoices(own) {
+			if c.Value == own.CurrentValue {
+				sel = len(items)
+			}
+			detail := ""
+			if c.Description != nil {
+				detail = *c.Description
+			}
+			items = append(items, pickItem{label: c.Name, detail: detail, value: string(c.Value), current: c.Value == own.CurrentValue})
+		}
+	}
+	for _, name := range names {
+		m := others[name]
+		if m == nil {
+			continue
+		}
+		for _, c := range selectChoices(m) {
+			items = append(items, pickItem{
+				label:  name + " · " + c.Name,
+				detail: "hand off to " + name + " (new pane)",
+				value:  handoffPrefix + name + "\x00" + string(c.Value),
+			})
+		}
+	}
+	if len(items) == 0 {
+		u.noOption("model")
+		return
+	}
+	title := "model"
+	if own != nil {
+		title = own.Name
+	}
+	u.openPicker(title, items, sel, func(it pickItem) {
+		if rest, ok := strings.CutPrefix(it.value, handoffPrefix); ok {
+			profile, model, _ := strings.Cut(rest, "\x00")
+			u.handoffTo(profile, model)
+			return
+		}
+		if own != nil {
+			u.setOption(own.Id, acp.SessionConfigValueId(it.value))
+		}
+	})
+}
+
+// holdModel picks the model for the session the first prompt starts,
+// by value or by name.
+func (u *UI) holdModel(model string) {
+	m := u.modelOption()
+	if m == nil {
+		u.errorf("--model %s: this profile has offered no model list yet; pick one with /model after the first prompt", model)
+		return
+	}
+	u.setOption(m.Id, matchOptionValue(m, model))
+}
 
 // handoff continues this session on another profile's agent, for when the
 // current one cannot go on (out of usage, for one). A session cannot move
@@ -22,7 +120,7 @@ func (u *UI) handoff(profile string) {
 		return
 	}
 	if profile != "" {
-		u.handoffTo(profile)
+		u.handoffTo(profile, "")
 		return
 	}
 	var items []pickItem
@@ -35,12 +133,24 @@ func (u *UI) handoff(profile string) {
 		u.notify("no other profile to hand off to")
 		return
 	}
-	u.openPicker("hand off to", items, 0, func(it pickItem) { u.handoffTo(it.value) })
+	u.openPicker("hand off to", items, 0, func(it pickItem) { u.handoffTo(it.value, "") })
 }
 
-func (u *UI) handoffTo(profile string) {
+// handoffTo opens a window on profile, with model when it is set. A window
+// with a conversation hands it off; one without just opens there.
+func (u *UI) handoffTo(profile, model string) {
 	if _, ok := u.cfg.Profiles[profile]; !ok {
 		u.errorf("handoff: no profile %q", profile)
+		return
+	}
+	var extra []string
+	if model != "" {
+		extra = append(extra, "--model", model)
+	}
+	if u.session == "" || len(u.blocks) == 0 {
+		if err := u.spawnPane(u.profileArgs(profile, u.opts.Cwd, extra...)); err != nil {
+			u.info(fmt.Sprintf("%v\nrun it with: wist --profile %s %s", err, profile, shellJoin(extra)))
+		}
 		return
 	}
 	path := filepath.Join(daemon.StateDir(), "handoff", fmt.Sprintf("%s-%s.md", u.session, time.Now().Format("20060102-150405")))
@@ -54,8 +164,8 @@ func (u *UI) handoffTo(profile string) {
 	}
 	prompt := fmt.Sprintf("This session continues a %s session (%s) that stopped. Its transcript, with tool calls but not their output, is in @%s. Read all of it first, then say in a few lines where it left off and what was next, and wait for my instruction.",
 		u.opts.Profile.Name, u.session, path)
-	if err := u.spawnPane(u.profileArgs(profile, u.opts.Cwd, "-p", prompt)); err != nil {
-		u.info(fmt.Sprintf("%v\nthe transcript is in %s; run: wist --profile %s", err, path, profile))
+	if err := u.spawnPane(u.profileArgs(profile, u.opts.Cwd, append(extra, "-p", prompt)...)); err != nil {
+		u.info(fmt.Sprintf("%v\nthe transcript is in %s; run: wist --profile %s %s", err, path, profile, shellJoin(extra)))
 		return
 	}
 	u.info(fmt.Sprintf("handed off to %s in a new pane; transcript: %s", profile, path))

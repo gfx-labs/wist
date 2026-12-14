@@ -737,12 +737,12 @@ func (u *UI) localCommand(text string) bool {
 	case "model":
 		m := u.modelOption()
 		switch {
+		case arg == "":
+			u.pickModel()
 		case m == nil:
 			u.noOption("model")
-		case arg != "":
-			u.setOption(m.Id, acp.SessionConfigValueId(arg))
 		default:
-			u.pickOption(m)
+			u.setOption(m.Id, acp.SessionConfigValueId(arg))
 		}
 	case "mode":
 		m := u.modeOption()

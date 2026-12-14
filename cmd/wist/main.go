@@ -41,6 +41,7 @@ func rootCommand(cfg config.Config) *cli.Command {
 			&cli.StringFlag{Name: "resume", Local: true, Destination: &o.Resume, Usage: "load the session with this id, title or part of a title instead of starting a new one"},
 			&cli.StringFlag{Name: "title", Local: true, Destination: &o.Title, Usage: "title the session this window starts or resumes"},
 			&cli.StringFlag{Name: "p", Local: true, Destination: &o.Prompt, Usage: "send this prompt as soon as the window is ready, starting the session"},
+			&cli.StringFlag{Name: "model", Local: true, Destination: &o.Model, Usage: "model for the session this window starts (value or name of the agent's model option)"},
 			&cli.BoolFlag{Name: "btw", Local: true, Destination: &o.Btw, Usage: "with --resume and -p, ask a side question in a forked session"},
 			&cli.StringFlag{Name: "theme", Local: true, Destination: &o.Theme, Usage: "color theme preset (e.g. dark, terminal, xresources)"},
 			&cli.BoolFlag{Name: "no-mouse", Local: true, Destination: &o.NoMouse, Usage: "do not capture the mouse (keeps the terminal's own selection)"},

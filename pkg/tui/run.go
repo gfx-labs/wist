@@ -30,6 +30,7 @@ type Options struct {
 	Btw     bool          // Prompt is a side question asked in a forked session (--resume)
 	NoMouse bool          // leave the mouse to the terminal
 	Theme   string        // theme preset overriding the config
+	Model   string        // model for the window's first session
 }
 
 // DaemonArgs are the wist arguments that start a daemon on socket.
