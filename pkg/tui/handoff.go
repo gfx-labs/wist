@@ -29,7 +29,9 @@ func (u *UI) pickModel() {
 			names = append(names, name)
 		}
 	}
-	if u.conn == nil || len(names) == 0 {
+	// Cross-profile handoff requires a shared transcript file.
+	noHandoff := u.opts.SSH != "" && u.session != ""
+	if u.conn == nil || len(names) == 0 || noHandoff {
 		if own == nil {
 			u.noOption("model")
 			return
@@ -124,6 +126,10 @@ func (u *UI) holdModel(model string) {
 // between agents, so the new window starts a session whose first prompt
 // points the agent at a transcript of this one.
 func (u *UI) handoff(profile string) {
+	if u.opts.SSH != "" {
+		u.info("handoff needs a shared transcript file and is unavailable over SSH")
+		return
+	}
 	if u.session == "" || len(u.blocks) == 0 {
 		u.notify("nothing to hand off yet")
 		return
@@ -157,9 +163,14 @@ func (u *UI) handoffTo(profile, model string) {
 		extra = append(extra, "--model", model)
 	}
 	if u.session == "" || len(u.blocks) == 0 {
-		if err := u.spawnPane(u.profileArgs(profile, u.opts.Cwd, extra...)); err != nil {
-			u.info(fmt.Sprintf("%v\nrun it with: wist --profile %s %s", err, profile, shellJoin(extra)))
+		args := u.profileArgs(profile, u.opts.Cwd, extra...)
+		if err := u.spawnPane(args); err != nil {
+			u.info(fmt.Sprintf("%v\nrun it with: wist %s", err, shellJoin(args)))
 		}
+		return
+	}
+	if u.opts.SSH != "" {
+		u.info("handoff needs a shared transcript file and is unavailable over SSH")
 		return
 	}
 	path := filepath.Join(daemon.StateDir(), "handoff", fmt.Sprintf("%s-%s.md", u.session, time.Now().Format("20060102-150405")))

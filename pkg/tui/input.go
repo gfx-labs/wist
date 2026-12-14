@@ -275,6 +275,9 @@ func (u *UI) updateCompletion() {
 // fileList returns cached files under cwd, loading them off the UI
 // goroutine with a bounded timeout so @ completion never stalls input.
 func (u *UI) fileList() []string {
+	if u.opts.SSH != "" {
+		return nil
+	}
 	if u.files != nil {
 		return u.files
 	}
@@ -845,7 +848,7 @@ func (u *UI) localCommand(text string) bool {
 	case "info":
 		u.info(u.sessionInfo())
 	case "log":
-		u.info("agent stderr goes to " + agent.DefaultLog(u.opts.Profile.Name))
+		u.info("agent stderr goes to " + u.agentLog())
 	case "reload":
 		u.reloadWindow()
 	case "reload-agent":
@@ -889,8 +892,18 @@ func matchOptionValue(s *acp.SessionConfigOptionSelect, arg string) acp.SessionC
 	return acp.SessionConfigValueId(arg)
 }
 
+func (u *UI) agentLog() string {
+	if u.opts.SSH != "" {
+		return "${XDG_STATE_HOME:-$HOME/.local/state}/wist/" + u.opts.Profile.Name + ".log on " + u.opts.SSH
+	}
+	return agent.DefaultLog(u.opts.Profile.Name)
+}
+
 func (u *UI) sessionInfo() string {
 	var b strings.Builder
+	if u.opts.SSH != "" {
+		fmt.Fprintf(&b, "ssh: %s\n", u.opts.SSH)
+	}
 	fmt.Fprintf(&b, "agent: %s\nsession: %s\ncwd: %s\n", u.agentName, u.session, u.opts.Cwd)
 	if u.title != "" {
 		fmt.Fprintf(&b, "title: %s\n", u.title)
@@ -928,10 +941,12 @@ func helpText(u *UI) string {
 		{"wheel", "scroll"},
 		{"ctrl+w/u/k/y", "kill word/line, yank"},
 		{"/vim", "vim keys: esc for normal mode, i/a/o to insert, u and ctrl+r undo and redo"},
-		{"@path", "attach a file"},
 		{"session picker", "edit actions are shown when the agent supports them"},
 	} {
 		fmt.Fprintf(&b, "| %s | %s |\n", k[0], k[1])
+	}
+	if u.opts.SSH == "" {
+		b.WriteString("| @path | attach a file |\n")
 	}
 	b.WriteString("\n## commands\n\n")
 	for _, c := range append(localCommands[:len(localCommands):len(localCommands)], renderCommands...) {
@@ -963,10 +978,12 @@ func (u *UI) finishPaste() {
 		u.sessionPickerPaste(text)
 		return
 	}
-	if p := pastedImagePath(text, u.opts.Cwd); p != "" && u.imagesOK {
-		if a, err := imageFile(p); err == nil {
-			u.attach(a)
-			return
+	if u.imagesOK && u.opts.SSH == "" {
+		if p := pastedImagePath(text, u.opts.Cwd); p != "" {
+			if a, err := imageFile(p); err == nil {
+				u.attach(a)
+				return
+			}
 		}
 	}
 	u.insertPaste(text)

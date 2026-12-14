@@ -1,10 +1,11 @@
 // Package sessions lists an agent's stored sessions by asking the wist
-// daemon over its unix socket. It is the connection behind `wist sessions`.
+// daemon over its unix socket or SSH. It powers `wist sessions`.
 package sessions
 
 import (
 	"context"
 	"fmt"
+	"io"
 	"slices"
 
 	acp "github.com/gfx-labs/go-acp"
@@ -14,6 +15,7 @@ import (
 
 // Options describes how to reach the daemon for a listing.
 type Options struct {
+	SSH     string   // remote host; when set, Socket and Daemon are ignored
 	Socket  string   // daemon socket
 	Daemon  []string // argv that starts the daemon when none listens
 	Profile string   // profile whose sessions to list; "" is the daemon's default
@@ -33,23 +35,32 @@ type Session struct {
 	Archived  bool   `json:"archived,omitempty"`
 }
 
-// List lists the daemon's agent's stored sessions of every working
-// directory, most recently updated first. All pages are fetched. It
-// connects to the daemon on o.Socket, starting it when nothing listens.
-func List(ctx context.Context, o Options) ([]Session, error) {
+func (o Options) dial(ctx context.Context) (io.ReadWriteCloser, error) {
 	progress := o.Progress
 	if progress == nil {
 		progress = func(string) {}
 	}
+	if o.SSH != "" {
+		progress("connecting to the daemon over SSH on " + o.SSH)
+		conn, _, err := daemon.DialSSH(ctx, o.SSH)
+		return conn, err
+	}
 	progress("connecting to the daemon on " + o.Socket)
-	nc, spawned, err := daemon.Dial(ctx, o.Socket, o.Daemon)
+	conn, spawned, err := daemon.Dial(ctx, o.Socket, o.Daemon)
+	if spawned {
+		progress("started the daemon")
+	}
+	return conn, err
+}
+
+// List lists the daemon's agent's stored sessions of every working
+// directory, most recently updated first. All pages are fetched.
+func List(ctx context.Context, o Options) ([]Session, error) {
+	nc, err := o.dial(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("connect to the daemon: %w", err)
 	}
 	defer func() { _ = nc.Close() }()
-	if spawned {
-		progress("started the daemon")
-	}
 	connCtx, stop := context.WithCancel(context.Background())
 	defer stop()
 	conn := acp.NewClientSideConnection(client{}, nc, nc, nil)
@@ -81,6 +92,9 @@ func List(ctx context.Context, o Options) ([]Session, error) {
 		return err
 	})
 	if err != nil {
+		if o.SSH != "" {
+			return nil, fmt.Errorf("initialize on %s: %w", o.SSH, err)
+		}
 		return nil, fmt.Errorf("initialize: %w (daemon log: %s)", err, daemon.LogPath())
 	}
 	caps := init.AgentCapabilities.SessionCapabilities

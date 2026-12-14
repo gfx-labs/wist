@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 
 	"github.com/gfx-labs/wist/pkg/agent"
@@ -18,7 +19,12 @@ func profileFlag() *cli.StringFlag {
 
 // selectProfile looks up the --profile flag, or the configured default.
 func selectProfile(cmd *cli.Command, cfg config.Config) (agent.Profile, error) {
-	p, err := cfg.Lookup(cmd.String("profile"))
+	name := cmd.String("profile")
+	if cmd.IsSet("ssh") {
+		// Only the remote daemon needs the profile's agent command.
+		return agent.Profile{Name: cmp.Or(name, cfg.Profile, config.DefaultProfile)}, nil
+	}
+	p, err := cfg.Lookup(name)
 	if err != nil {
 		return p, cli.Exit(fmt.Sprintf("%s: %v", cmd.FullName(), err), ask.ExitUsage)
 	}

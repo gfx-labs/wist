@@ -26,9 +26,10 @@ func usageError(_ context.Context, cmd *cli.Command, err error, _ bool) error {
 func rootCommand(cfg config.Config) *cli.Command {
 	var o tui.Options
 	return &cli.Command{
-		Name:            "wist",
-		Usage:           "interactive terminal client for ACP agents (towa by default)",
-		UsageText:       "wist [flags]\nwist ask [flags] [--] <prompt...>\nwist sessions [flags]\nwist profiles\nwist daemon [flags]",
+		Name:  "wist",
+		Usage: "interactive terminal client for ACP agents (towa by default)",
+		UsageText: "wist [flags]\nwist ask [flags] [--] <prompt...>\nwist sessions [flags]\n" +
+			"wist profiles\nwist daemon [flags]\nwist daemon stop\nwist daemon proxy",
 		Description:     "config: " + config.Path(),
 		HideHelpCommand: true,
 		// main reports errors and picks the exit status.
@@ -37,7 +38,10 @@ func rootCommand(cfg config.Config) *cli.Command {
 		DisableSliceFlagSeparator: true,
 		Flags: []cli.Flag{
 			profileFlag(),
-			&cli.StringFlag{Name: "cwd", Local: true, Destination: &o.Cwd, Usage: "working directory of the session (default: current directory)"},
+			&cli.StringFlag{
+				Name: "cwd", Local: true, Destination: &o.Cwd,
+				Usage: "session directory (default: current directory, or remote home with --ssh)",
+			},
 			&cli.StringFlag{Name: "resume", Local: true, Destination: &o.Resume, Usage: "load the session with this id, title or part of a title instead of starting a new one"},
 			&cli.StringFlag{Name: "title", Local: true, Destination: &o.Title, Usage: "title the session this window starts or resumes"},
 			&cli.StringFlag{Name: "p", Local: true, Destination: &o.Prompt, Usage: "send this prompt as soon as the window is ready, starting the session"},
@@ -45,6 +49,7 @@ func rootCommand(cfg config.Config) *cli.Command {
 			&cli.BoolFlag{Name: "btw", Local: true, Destination: &o.Btw, Usage: "with --resume and -p, ask a side question in a forked session"},
 			&cli.StringFlag{Name: "theme", Local: true, Destination: &o.Theme, Usage: "color theme preset (e.g. dark, terminal, xresources)"},
 			&cli.BoolFlag{Name: "no-mouse", Local: true, Destination: &o.NoMouse, Usage: "do not capture the mouse (keeps the terminal's own selection)"},
+			sshFlag(&o.SSH),
 			socketFlag(&o.Socket),
 		},
 		Commands: []*cli.Command{askCommand(cfg), sessionsCommand(cfg), profilesCommand(cfg), daemonCommand(cfg)},
@@ -58,9 +63,11 @@ func rootCommand(cfg config.Config) *cli.Command {
 			}
 			o.Profile = p
 			o.CwdSet = cmd.IsSet("cwd")
-			o.Cwd, err = filepath.Abs(o.Cwd)
-			if err != nil {
-				return cli.Exit("wist: working directory: "+err.Error(), 1)
+			if o.SSH == "" {
+				o.Cwd, err = filepath.Abs(o.Cwd)
+				if err != nil {
+					return cli.Exit("wist: working directory: "+err.Error(), 1)
+				}
 			}
 			if err := tui.Run(o, cfg); err != nil {
 				return cli.Exit("wist: "+err.Error(), 1)

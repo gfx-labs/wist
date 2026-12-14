@@ -149,7 +149,7 @@ type sessionPicker struct {
 	// Source data and lookup caches (UI goroutine only).
 	entries      []sessionEntry
 	byID         map[acp.SessionId]int
-	gitCache     map[string]string
+	gitCache     map[string]string // nil for SSH: match directories without local git lookups
 	branchCache  map[string]string // cwd -> branch name without "⎇ "
 	branchSeen   map[string]bool   // cwd -> resolved or in-flight
 	localRemoved map[acp.SessionId]bool
@@ -545,6 +545,9 @@ func (u *UI) openSessionPicker(initialQuery string, initialScope sessionScope, s
 	u.comp = nil
 
 	sp := newSessionPicker(initialQuery, initialScope, scopePinned)
+	if u.opts.SSH != "" {
+		sp.gitCache = nil
+	}
 	u.sp = sp
 
 	// Pre-seed immediately from in-memory cache so reopen is 0ms.
@@ -910,7 +913,7 @@ func applyStoredToEntry(e *sessionEntry, s daemon.StoredSession, updated time.Ti
 // goroutine and caches them on sp.branchCache.
 func (u *UI) spResolveBranches() {
 	sp := u.sp
-	if sp == nil {
+	if sp == nil || u.opts.SSH != "" {
 		return
 	}
 	var todo []string
@@ -1092,7 +1095,7 @@ func (u *UI) spRunSearch(sp *sessionPicker, gen uint64, q string) {
 
 // replayBlocks turns stored ACP session updates into transcript blocks without
 // touching live UI state.
-func replayBlocks(updates []acp.SessionUpdate) []*block {
+func replayBlocks(updates []acp.SessionUpdate, remote bool) []*block {
 	var blocks []*block
 	tools := make(map[acp.ToolCallId]*block)
 
@@ -1125,7 +1128,7 @@ func replayBlocks(updates []acp.SessionUpdate) []*block {
 			t := up.ToolCall
 			b := tools[t.ToolCallId]
 			if b == nil {
-				b = &block{kind: kindTool, toolID: t.ToolCallId, cacheW: -1}
+				b = &block{kind: kindTool, toolID: t.ToolCallId, cacheW: -1, remote: remote}
 				tools[t.ToolCallId] = b
 				blocks = append(blocks, b)
 			}
@@ -1139,7 +1142,10 @@ func replayBlocks(updates []acp.SessionUpdate) []*block {
 			t := up.ToolCallUpdate
 			b := tools[t.ToolCallId]
 			if b == nil {
-				b = &block{kind: kindTool, toolID: t.ToolCallId, status: acp.ToolCallStatusPending, cacheW: -1}
+				b = &block{
+					kind: kindTool, toolID: t.ToolCallId, status: acp.ToolCallStatusPending,
+					cacheW: -1, remote: remote,
+				}
 				tools[t.ToolCallId] = b
 				blocks = append(blocks, b)
 			}
@@ -1309,7 +1315,7 @@ func (u *UI) spLoadPreview() {
 		var blocks []*block
 		var errStr string
 		if err == nil {
-			blocks = replayBlocks(resp.Events)
+			blocks = replayBlocks(resp.Events, u.opts.SSH != "")
 		} else {
 			errStr = err.Error()
 		}

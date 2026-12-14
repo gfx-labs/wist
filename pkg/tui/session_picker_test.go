@@ -394,6 +394,20 @@ func TestSessionPickerScopeDefaultWorktreeAndCycle(t *testing.T) {
 	if len(u2.sp.matches) != 2 {
 		t.Fatalf("fallback matches = %d, want 2", len(u2.sp.matches))
 	}
+
+	// The same path on another host must not inherit this checkout's worktrees or branch.
+	remote, sc := newPickerTestUI(t, mainRepo, a)
+	remote.opts.SSH = "user@home"
+	remote.drawHeader(140)
+	header := screenText(sc)
+	if !strings.Contains(header, "user@home") || strings.Contains(header, "⎇ main") {
+		t.Fatalf("unexpected remote header: %s", header)
+	}
+	remote.pickSession()
+	waitUntil(t, remote, func() bool { return remote.sp.localDone && remote.sp.upstreamDone }, "remote loads")
+	if remote.sp.hereCount != 0 {
+		t.Fatal("local worktree membership affected remote sessions")
+	}
 }
 
 func TestSessionPickerLiveSearchFTS5AndTwoStageEsc(t *testing.T) {

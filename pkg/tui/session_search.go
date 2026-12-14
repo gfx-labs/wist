@@ -281,8 +281,8 @@ func sameProject(currentDir, sessionDir string, cache map[string]string) bool {
 	}
 	cur := filepath.Clean(currentDir)
 	sess := filepath.Clean(sessionDir)
-	if cur == sess {
-		return true
+	if cur == sess || cache == nil {
+		return cur == sess
 	}
 
 	home := ""
@@ -328,6 +328,9 @@ func newScopeFilter(scope sessionScope, currentDir string, gitCache map[string]s
 		return f
 	}
 	f.cur = filepath.Clean(currentDir)
+	if gitCache == nil {
+		return f // remote directories match by path alone
+	}
 	if h, err := os.UserHomeDir(); err == nil && h != "" {
 		f.home = filepath.Clean(h)
 	}
@@ -349,8 +352,9 @@ func (f *scopeFilter) match(e *sessionEntry) bool {
 		}
 		sess := e.Cwd
 		if f.gitCache == nil {
-			sess = filepath.Clean(sess)
-		} else if _, cached := f.gitCache[sess]; !cached {
+			return filepath.Clean(sess) == f.cur
+		}
+		if _, cached := f.gitCache[sess]; !cached {
 			sess = filepath.Clean(sess)
 		}
 		if sess == f.cur {

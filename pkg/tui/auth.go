@@ -16,7 +16,11 @@ func (u *UI) pickAuth() {
 		u.info("wait for the current operation to finish")
 	default:
 		if cmd := agent.CLILogin(u.init); cmd != "" {
-			u.info("Run `" + cmd + "` in a terminal, then restart wist's agent and retry.")
+			where := "in a terminal"
+			if u.opts.SSH != "" {
+				where = "on " + u.opts.SSH
+			}
+			u.info("Run `" + cmd + "` " + where + ", then restart wist's agent and retry.")
 			return
 		}
 		var items []pickItem

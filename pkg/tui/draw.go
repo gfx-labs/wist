@@ -139,6 +139,9 @@ func withBg(l render.Line, bg tcell.Color) render.Line {
 func (u *UI) drawHeader(w int) {
 	sc := u.sc
 	l := render.Line{{Text: " wist ", St: tcell.StyleDefault.Foreground(tcell.ColorBlack).Background(render.CAccent).Bold(true)}, {Text: " ", St: render.StBase}}
+	if u.opts.SSH != "" {
+		l = append(l, render.Span{Text: "ssh:" + u.opts.SSH + "  ", St: render.StAccent})
+	}
 	title := u.title
 	if title == "" {
 		title = "new session"
@@ -152,12 +155,15 @@ func (u *UI) drawHeader(w int) {
 		agent = u.opts.Profile.Name
 	}
 	l = append(l, render.Span{Text: "  " + agent, St: render.StDim})
-	right := homeRel(u.opts.Cwd)
+	right := u.opts.Cwd
+	if u.opts.SSH == "" {
+		right = homeRel(right)
+		if br := u.gitBranch(u.opts.Cwd); br != "" {
+			right += "  " + br
+		}
+	}
 	if u.themeName != "" && u.themeName != "dark" {
 		right = u.themeName + "  " + right
-	}
-	if br := u.gitBranch(u.opts.Cwd); br != "" {
-		right += "  " + br
 	}
 	x := render.DrawLine(sc, 0, 0, w, l)
 	rw := uniseg.StringWidth(right)
@@ -251,7 +257,7 @@ func (u *UI) drawTranscript(top, bottom, w int) {
 		all = append(all, render.Line{}, u.workingLine())
 	}
 	if len(u.blocks) == 0 && !u.busy {
-		all = append(all, welcome(cw)...)
+		all = append(all, u.welcome()...)
 	}
 
 	maxScroll := max(0, len(all)-height)
@@ -316,7 +322,7 @@ func (u *UI) workingLine() render.Line {
 	return l
 }
 
-func welcome(w int) []render.Line {
+func (u *UI) welcome() []render.Line {
 	logo := []string{
 		"  ┬ ┬┬┌─┐┌┬┐",
 		"  │││││└─┐ │ ",
@@ -326,11 +332,18 @@ func welcome(w int) []render.Line {
 	for _, s := range logo {
 		out = append(out, render.Line{{Text: s, St: render.StAccent.Bold(true)}})
 	}
-	out = append(out, render.Line{},
-		render.Line{{Text: "  ask anything. ", St: render.StBase}, {Text: "/help", St: render.StCode}, {Text: " for keys and commands, ", St: render.StDim}, {Text: "@file", St: render.StCode}, {Text: " to attach.", St: render.StDim}},
-	)
-	_ = w
-	return out
+	hint := render.Line{{Text: "  ask anything. ", St: render.StBase}, {Text: "/help", St: render.StCode}}
+	if u.opts.SSH != "" {
+		hint = append(hint, render.Span{Text: " for keys and commands. @paths are sent as text.", St: render.StDim})
+	} else {
+		hint = append(
+			hint,
+			render.Span{Text: " for keys and commands, ", St: render.StDim},
+			render.Span{Text: "@file", St: render.StCode},
+			render.Span{Text: " to attach.", St: render.StDim},
+		)
+	}
+	return append(out, render.Line{}, hint)
 }
 
 func (u *UI) drawInput(top, w int, rows []string) {

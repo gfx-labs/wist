@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"os"
 	"os/signal"
 	"slices"
+	"strings"
 	"syscall"
 
 	acp "github.com/gfx-labs/go-acp"
@@ -15,6 +17,7 @@ import (
 	"github.com/gfx-labs/wist/pkg/ask"
 	"github.com/gfx-labs/wist/pkg/config"
 	"github.com/gfx-labs/wist/pkg/daemon"
+	"github.com/gfx-labs/wist/pkg/tui"
 	"github.com/urfave/cli/v3"
 )
 
@@ -34,10 +37,60 @@ full text search. The socket is --socket, else $WIST_SOCKET, else
 $XDG_RUNTIME_DIR/wist/daemon.sock.`
 
 func socketFlag(dest *string) *cli.StringFlag {
+	// SocketPath already reads WIST_SOCKET. Keep IsSet for explicit --socket.
 	return &cli.StringFlag{
 		Name: "socket", Value: daemon.SocketPath(), Destination: dest,
-		Sources: cli.EnvVars(daemon.SocketEnv),
-		Usage:   "unix socket of the wist daemon",
+		Usage: "unix socket of the wist daemon ($WIST_SOCKET)",
+	}
+}
+
+func sshFlag(dest *string) *cli.StringFlag {
+	return &cli.StringFlag{
+		Name: "ssh", Local: true, Destination: dest,
+		Usage: "connect to the wist daemon on `host` over SSH instead of a local socket",
+		Action: func(_ context.Context, cmd *cli.Command, host string) error {
+			if strings.TrimSpace(host) == "" {
+				return cli.Exit(cmd.FullName()+": --ssh requires a host", ask.ExitUsage)
+			}
+			if cmd.IsSet("socket") || cmd.Root().IsSet("socket") {
+				return cli.Exit(cmd.FullName()+": --ssh and --socket cannot be used together", ask.ExitUsage)
+			}
+			// A root flag before a subcommand would otherwise be silently ignored.
+			if cmd == cmd.Root() && cmd.Args().Present() {
+				return cli.Exit("wist: use --ssh with wist or after wist sessions", ask.ExitUsage)
+			}
+			return nil
+		},
+	}
+}
+
+func daemonSpawn(socket string) ([]string, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("locate executable: %w", err)
+	}
+	return append([]string{self}, tui.DaemonArgs(socket)...), nil
+}
+
+func proxyCommand() *cli.Command {
+	return &cli.Command{
+		Name:         "proxy",
+		Usage:        "connect stdin and stdout to the daemon for wist --ssh, starting it if needed",
+		OnUsageError: usageError,
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			if cmd.Args().Present() {
+				return cli.Exit("wist daemon proxy: unexpected arguments", ask.ExitUsage)
+			}
+			socket := cmd.String("socket")
+			spawn, err := daemonSpawn(socket)
+			if err != nil {
+				return cli.Exit("wist daemon proxy: "+err.Error(), ask.ExitFailure)
+			}
+			if err := daemon.Proxy(ctx, socket, spawn); err != nil {
+				return cli.Exit("wist daemon proxy: "+err.Error(), ask.ExitFailure)
+			}
+			return nil
+		},
 	}
 }
 
@@ -46,7 +99,7 @@ func daemonCommand(cfg config.Config) *cli.Command {
 	return &cli.Command{
 		Name:                      "daemon",
 		Usage:                     "run the daemon that holds the agent and serves wist windows",
-		UsageText:                 "wist daemon [flags]\nwist daemon stop",
+		UsageText:                 "wist daemon [flags]\nwist daemon stop\nwist daemon proxy [--socket path]",
 		Description:               daemonHelp,
 		OnUsageError:              usageError,
 		DisableSliceFlagSeparator: true,
@@ -70,7 +123,7 @@ func daemonCommand(cfg config.Config) *cli.Command {
 				}
 				return nil
 			},
-		}},
+		}, proxyCommand()},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			def := cmd.String("profile")
 			if _, err := cfg.Lookup(def); err != nil {
