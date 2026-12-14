@@ -427,10 +427,16 @@ func (u *UI) profileOptions(profile string) ([]acp.SessionConfigOption, error) {
 		return nil, err
 	}
 	var r struct {
+		Profile       string                    `json:"profile"`
 		ConfigOptions []acp.SessionConfigOption `json:"configOptions"`
 	}
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return nil, err
+	}
+	// A daemon older than the profile parameter answers with the
+	// connection's own profile and does not name it.
+	if profile != "" && r.Profile != profile {
+		return nil, fmt.Errorf("the daemon returned options for %q, not %q; restart it with wist daemon stop", r.Profile, profile)
 	}
 	return r.ConfigOptions, nil
 }

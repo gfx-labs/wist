@@ -33,9 +33,9 @@ const (
 	MethodProfiles = "_wist/profiles"
 	// MethodOptions returns the config options the connection's profile,
 	// or the one named by {"profile": "agy"}, last offered for a session,
-	// {"configOptions": [...]}, so a client can pick values before it
-	// creates a session. Apply them with session/set_config_option once
-	// the session exists.
+	// {"profile": "agy", "configOptions": [...]}, so a client can pick
+	// values before it creates a session. Apply them with
+	// session/set_config_option once the session exists.
 	MethodOptions = "_wist/options"
 	// MethodWatch subscribes the connection to MethodSessionChanged.
 	MethodWatch = "_wist/watch"
@@ -984,7 +984,10 @@ func (v *viewer) options(ctx context.Context, _ string, params jsontext.Value) (
 	} else {
 		opts = overlayProfileOptions(opts, prof.SessionOptions)
 	}
-	return map[string]any{"configOptions": opts}, nil
+	return struct {
+		Profile       string                    `json:"profile"`
+		ConfigOptions []acp.SessionConfigOption `json:"configOptions"`
+	}{prof.Name, opts}, nil
 }
 
 func isModeSelect(s *acp.SessionConfigOptionSelect) bool {

@@ -39,15 +39,24 @@ func (u *UI) pickModel() {
 	}
 	go func() {
 		others := map[string]*acp.SessionConfigOptionSelect{}
+		var failed error
 		for _, name := range names {
+			opts, err := u.profileOptions(name)
+			if err != nil {
+				failed = err
+				continue
+			}
 			// A profile no session has used yet has no list.
-			if opts, err := u.profileOptions(name); err == nil {
-				if m := modelIn(opts); m != nil {
-					others[name] = m
-				}
+			if m := modelIn(opts); m != nil {
+				others[name] = m
 			}
 		}
-		u.post(func(u *UI) { u.openModelPicker(u.modelOption(), names, others) })
+		u.post(func(u *UI) {
+			if failed != nil {
+				u.notify("other profiles' models: " + failed.Error())
+			}
+			u.openModelPicker(u.modelOption(), names, others)
+		})
 	}()
 }
 

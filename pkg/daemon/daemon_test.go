@@ -709,7 +709,7 @@ func TestProfilesShareDaemon(t *testing.T) {
 	if err != nil || !strings.Contains(string(raw), `"name":"two"`) {
 		t.Fatalf("options of two: %s %v", raw, err)
 	}
-	if raw, err := a.conn.SendExtensionRequest(ctx, MethodOptions, map[string]any{}); err != nil || string(raw) != `{"configOptions":[]}` {
+	if raw, err := a.conn.SendExtensionRequest(ctx, MethodOptions, map[string]any{}); err != nil || string(raw) != `{"profile":"one","configOptions":[]}` {
 		t.Fatalf("options of one before a session: %s %v", raw, err)
 	}
 	// A window can read another profile's options, for the model picker.
