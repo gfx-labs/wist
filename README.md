@@ -12,6 +12,7 @@ wist --resume 'fix the parser'        # ... or find it by title (see sessions be
 wist --title 'fix the parser'         # title the session this window starts
 wist -p "fix the failing test"        # send a first prompt right away
 wist --profile agy                    # use another agent profile (also -P, $WIST_PROFILE)
+wist --ssh home                       # local UI, daemon and agent on the SSH host
 wist ask "explain this repository"    # one prompt, no UI (see below)
 wist sessions -w 'gfx-labs'           # stored sessions, filtered by workdir (see below)
 wist profiles                         # list agent profiles
@@ -71,9 +72,28 @@ The first wist window starts the daemon in the background, and later windows con
 - Other ACP clients, such as a web UI, connect to the same socket. Besides ACP, the daemon answers `_wist/sessions` (stored sessions with busy state and viewer count), `_wist/search` (`{"query": "...", "limit": n, "sessionId": "..."}`, sessionId optional), `_wist/reload`, `_wist/shutdown` and `_wist/watch`, after which the connection gets a `_wist/session` notification whenever a session's title, busy state, viewers or pending permission requests change.
 - `wist daemon` runs it in the foreground and logs to stderr. When a window starts it, the log is `$XDG_STATE_HOME/wist/daemon.log`.
 
+## SSH
+
+Install an updated `wist` on **both** machines. It must be on `PATH` locally and in the remote shell that SSH uses for non-interactive commands. Use a host name, `user@host` or an SSH config alias such as `home`:
+
+```sh
+wist --ssh home                         # new session in the remote home directory
+wist --ssh home --cwd projects/wist     # relative to the remote home directory
+wist sessions --ssh home                # list sessions on home
+wist --ssh home --resume 'fix the parser'
+```
+
+The UI runs locally. SSH runs `wist daemon proxy` on the host, which connects to the remote daemon over its Unix socket and starts it if needed. No local daemon is started. The remote daemon chooses the agent for the requested profile, so `--profile` can name a profile defined only on the host. Without an override, wist sends your local default profile name.
+
+For new sessions, `--cwd` defaults to the remote user's home. Relative paths start there, and absolute paths refer to the remote filesystem. wist does not mount that filesystem locally. It sends `@path` as text rather than attaching a local file. File completion, Git branch detection and cross-profile transcript handoff are unavailable over SSH.
+
+If SSH disconnects, the remote daemon keeps running but wist does not reconnect automatically. Run `wist sessions --ssh home` to find the session, then `wist --ssh home --resume <id-or-title>` to reattach.
+
+Only `wist` and `wist sessions` accept `--ssh`. Do not combine it with `--socket`. The `wist sessions --timeout` limit includes the SSH connection.
+
 ## wist sessions
 
-`wist sessions` lists the stored sessions the daemon's agent reports across every working directory, newest first, and exits. It asks the daemon on `--socket` (else `$WIST_SOCKET`, else the default socket) instead of running an agent of its own, so it sees the same sessions every window does and never races a second `towa` over the session store. When nothing listens on the socket, it starts the daemon the way a window would; that daemon stays running.
+`wist sessions` lists the stored sessions the daemon's agent reports across every working directory, newest first, and exits. It asks the daemon over [SSH](#ssh) or on `--socket` (else `$WIST_SOCKET`, else the default socket) instead of running an agent of its own, so it sees the same sessions every window does and never races a second `towa` over the session store. When nothing listens on the socket, it starts the daemon the way a window would; that daemon stays running.
 
 ```sh
 wist sessions                              # table: updated, id, title, workdir

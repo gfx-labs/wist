@@ -13,7 +13,6 @@ import (
 	"github.com/gfx-labs/wist/pkg/ask"
 	"github.com/gfx-labs/wist/pkg/config"
 	"github.com/gfx-labs/wist/pkg/sessions"
-	"github.com/gfx-labs/wist/pkg/tui"
 	"github.com/urfave/cli/v3"
 	"golang.org/x/term"
 )
@@ -21,12 +20,12 @@ import (
 // sessionsHelp is the long description of `wist sessions`.
 const sessionsHelp = `List the stored sessions the daemon's agent reports, newest first, with
 their id, title and working directory. The listing goes through the wist
-daemon on --socket, which is started when none is running, and covers
-the sessions of one profile (--profile, else the configured default). It covers sessions of every
+daemon on --socket or on a remote host with --ssh, starting it if needed.
+It covers one profile (--profile, else the configured default) across every
 working directory; --workdir narrows it to the ones whose directory matches
 a Go regular expression, and --title to the ones whose title matches one
-(ignoring case). Pass an id or title to wist --resume or wist ask --resume
-to continue one.`
+(ignoring case). Pass an id or title to wist --resume to continue one,
+using the same --ssh host for a remote session.`
 
 func sessionsCommand(cfg config.Config) *cli.Command {
 	var (
@@ -48,6 +47,7 @@ func sessionsCommand(cfg config.Config) *cli.Command {
 			&cli.StringFlag{Name: "archived", Value: "exclude", Usage: "archived sessions to list: exclude, include or only"},
 			&cli.BoolFlag{Name: "json", Destination: &jsonOut, Usage: "print a JSON array instead of a table"},
 			&cli.DurationFlag{Name: "timeout", Value: 30 * time.Second, Destination: &timeout, Usage: "overall time limit for reaching the daemon and listing"},
+			sshFlag(&o.SSH),
 			socketFlag(&o.Socket),
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
@@ -71,11 +71,12 @@ func sessionsCommand(cfg config.Config) *cli.Command {
 				return err
 			}
 			o.Profile = p.Name
-			self, err := os.Executable()
-			if err != nil {
-				return cli.Exit("wist sessions: locate executable: "+err.Error(), ask.ExitFailure)
+			if o.SSH == "" {
+				o.Daemon, err = daemonSpawn(o.Socket)
+				if err != nil {
+					return cli.Exit("wist sessions: "+err.Error(), ask.ExitFailure)
+				}
 			}
-			o.Daemon = append([]string{self}, tui.DaemonArgs(o.Socket)...)
 			return cli.Exit("", runSessions(ctx, o, workdir, title, jsonOut, timeout))
 		},
 	}

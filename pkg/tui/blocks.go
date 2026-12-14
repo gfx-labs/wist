@@ -87,6 +87,7 @@ type block struct {
 	status    acp.ToolCallStatus
 	content   []acp.ToolCallContent
 	locations []acp.ToolCallLocation
+	remote    bool // remote locations must not become local file:// links
 	rawInput  any
 	started   time.Time
 	finished  time.Time
@@ -277,7 +278,7 @@ func (b *block) toolLines(width int, exp bool, mode toolOutputMode, imgs *imageS
 	if s := render.Truncate(summary, room-uniseg.StringWidth(t)-1); s != "" && summary != "" {
 		head = append(head, render.Span{Text: " ", St: render.StDim})
 		sst := render.StDim
-		if len(b.locations) > 0 {
+		if !b.remote && len(b.locations) > 0 {
 			if u := fileURL(b.locations[0].Path); u != "" {
 				sst = sst.Url(u)
 			}

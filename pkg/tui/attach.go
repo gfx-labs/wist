@@ -217,7 +217,7 @@ func (u *UI) imageBlocks(text string) []acp.ContentBlock {
 		out = append(out, acp.ContentBlock{Image: &acp.ContentBlockImage{MimeType: a.mime, Data: base64.StdEncoding.EncodeToString(a.data)}})
 	}
 	u.images = nil
-	if !u.imagesOK {
+	if !u.imagesOK || u.opts.SSH != "" {
 		return out
 	}
 	for _, f := range strings.Fields(text) {

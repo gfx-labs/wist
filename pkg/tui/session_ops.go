@@ -207,15 +207,24 @@ func (u *UI) foreignOwner(ctx context.Context, ref, current string) (string, acp
 	return profile, acp.SessionInfo{SessionId: acp.SessionId(ref)}
 }
 
+// Only the remote daemon needs the agent command for an SSH session.
+func (u *UI) resumeProfile(name string) (agent.Profile, bool) {
+	if u.opts.SSH != "" {
+		return agent.Profile{Name: name}, true
+	}
+	p, ok := u.cfg.Profiles[name]
+	return p, ok && p.Validate() == nil
+}
+
 // resumeInProfile opens s in a new pane on profile, the profile whose
 // agent owns it; this window's agent cannot load it.
 func (u *UI) resumeInProfile(profile string, s acp.SessionInfo) {
-	if _, ok := u.cfg.Profiles[profile]; !ok {
+	if _, ok := u.resumeProfile(profile); !ok {
 		u.errorf("session %s belongs to profile %q, which is not configured", s.SessionId, profile)
 		return
 	}
 	cwd := s.Cwd
-	if cwd == "" {
+	if cwd == "" || u.opts.CwdSet {
 		cwd = u.opts.Cwd
 	}
 	args := u.profileArgs(profile, cwd, "--resume", string(s.SessionId))
@@ -346,7 +355,11 @@ func (u *UI) childArgs(extra ...string) []string {
 
 // profileArgs are the wist arguments for a window on profile in cwd.
 func (u *UI) profileArgs(profile, cwd string, extra ...string) []string {
-	args := []string{"--cwd", cwd, "--socket", u.opts.Socket, "--profile", profile}
+	flag, target := "--socket", u.opts.Socket
+	if u.opts.SSH != "" {
+		flag, target = "--ssh", u.opts.SSH
+	}
+	args := []string{"--cwd", cwd, flag, target, "--profile", profile}
 	if u.opts.NoMouse {
 		args = append(args, "--no-mouse")
 	}

@@ -306,7 +306,7 @@ func (u *UI) connect(ctx context.Context, resume acp.SessionId, prompt string, a
 		// Only the owning profile's agent can load a session, so a window
 		// resuming another profile's session starts on that profile.
 		if p, s := u.foreignOwner(ctx, string(resume), u.opts.Profile.Name); p != "" {
-			if prof, ok := u.cfg.Profiles[p]; ok && prof.Validate() == nil {
+			if prof, ok := u.resumeProfile(p); ok {
 				done := make(chan struct{})
 				u.post(func(u *UI) {
 					u.opts.Profile = prof
@@ -338,7 +338,7 @@ func (u *UI) connect(ctx context.Context, resume acp.SessionId, prompt string, a
 	})
 	if err != nil {
 		u.post(func(u *UI) {
-			u.errorf("initialize: %v (agent log: %s)", agent.AuthError(err, init), agent.DefaultLog(u.opts.Profile.Name))
+			u.errorf("initialize: %v (agent log: %s)", agent.AuthError(err, init), u.agentLog())
 		})
 		return
 	}
@@ -436,7 +436,16 @@ func (u *UI) profileOptions(profile string) ([]acp.SessionConfigOption, error) {
 	// A daemon older than the profile parameter answers with the
 	// connection's own profile and does not name it.
 	if profile != "" && r.Profile != profile {
-		return nil, fmt.Errorf("the daemon returned options for %q, not %q; restart it with wist daemon stop", r.Profile, profile)
+		hint := "restart it with wist daemon stop"
+		if u.opts.SSH != "" {
+			hint += " on " + u.opts.SSH
+		}
+		return nil, fmt.Errorf(
+			"the daemon returned options for %q, not %q; %s",
+			r.Profile,
+			profile,
+			hint,
+		)
 	}
 	return r.ConfigOptions, nil
 }
@@ -592,6 +601,7 @@ func (u *UI) resetSession(id acp.SessionId) {
 // --- transcript ---------------------------------------------------------
 
 func (u *UI) addBlock(b *block) *block {
+	b.remote = u.opts.SSH != ""
 	b.dirty()
 	u.blocks = append(u.blocks, b)
 	return b
@@ -858,6 +868,9 @@ func (u *UI) sendPrompt(id acp.SessionId, prompt []acp.ContentBlock) {
 func (u *UI) promptBlocks(text string) []acp.ContentBlock {
 	blocks := []acp.ContentBlock{{Text: &acp.ContentBlockText{Text: text}}}
 	blocks = append(blocks, u.imageBlocks(text)...)
+	if u.opts.SSH != "" {
+		return blocks // @paths name remote files, not local resources
+	}
 	seen := map[string]bool{}
 	for _, f := range strings.Fields(text) {
 		if !strings.HasPrefix(f, "@") || len(f) < 2 {
