@@ -181,6 +181,7 @@ var localCommands = []localCmd{
 	{"keys", "list key bindings"},
 	{"vim", "toggle vim keys in the input"},
 	{"profiles", "open another agent profile in a new pane"},
+	{"handoff", "[profile] continue this session on another profile's agent (new pane)"},
 	{"cwd", "show the working directory"},
 	{"info", "show session details"},
 	{"log", "show where the agent's log is"},
@@ -837,6 +838,8 @@ func (u *UI) localCommand(text string) bool {
 		u.notify(fmt.Sprintf("vim keys: %v", on))
 	case "profiles", "profile":
 		u.pickProfile()
+	case "handoff":
+		u.handoff(arg)
 	case "cwd":
 		u.info(u.opts.Cwd)
 	case "info":
