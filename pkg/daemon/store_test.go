@@ -131,10 +131,10 @@ func TestStoreActivityTime(t *testing.T) {
 		{"Place", func() error { return st.Place(ctx, "s", "/b", "p") }},
 		{"SetTitle", func() error { return st.SetTitle(ctx, "s", "Renamed") }},
 		{"Append", func() error {
-			return st.Append(ctx, "s", acp.SessionUpdate{SessionInfoUpdate: &acp.SessionSessionInfoUpdate{Title: &title}})
+			return st.Append(ctx, "s", acp.SessionUpdate{SessionInfoUpdate: &acp.SessionSessionInfoUpdate{Title: acp.PatchSet(title)}})
 		}},
 		{"Replace", func() error {
-			return st.Replace(ctx, "s", []acp.SessionUpdate{{SessionInfoUpdate: &acp.SessionSessionInfoUpdate{Title: &title}}},
+			return st.Replace(ctx, "s", []acp.SessionUpdate{{SessionInfoUpdate: &acp.SessionSessionInfoUpdate{Title: acp.PatchSet(title)}}},
 				[]message{{kind: "user", text: "old prompt"}, {kind: "agent", text: "old answer"}})
 		}},
 		{"Remember untimed", func() error { return st.RememberBatch(ctx, []acp.SessionInfo{{SessionId: "s", Cwd: "/b"}}, "p") }},
@@ -215,7 +215,7 @@ func TestStoreSessionSnippets(t *testing.T) {
 	// Replace recomputes FirstPrompt, LastMessage, and MessageCount from non-empty messages.
 	title := "Replayed"
 	if err := st.Replace(ctx, sid, []acp.SessionUpdate{
-		{SessionInfoUpdate: &acp.SessionSessionInfoUpdate{Title: &title}},
+		{SessionInfoUpdate: &acp.SessionSessionInfoUpdate{Title: acp.PatchSet(title)}},
 	}, []message{
 		{kind: "user", text: "   "},
 		{kind: "agent", text: "intro"},

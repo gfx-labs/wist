@@ -408,8 +408,10 @@ func (s *Store) Replace(ctx context.Context, id acp.SessionId, updates []acp.Ses
 		if _, err := tx.ExecContext(ctx, `INSERT INTO events (session, seq, body) VALUES (?, ?, ?)`, string(id), i+1, body); err != nil {
 			return err
 		}
-		if info := u.SessionInfoUpdate; info != nil && info.Title != nil {
-			lastTitle = info.Title
+		// A null title clears it, which the sessions table stores as "".
+		if info := u.SessionInfoUpdate; info != nil && !info.Title.IsUnset() {
+			title, _ := info.Title.Value()
+			lastTitle = &title
 		}
 	}
 	var firstPrompt, lastMessage, lastKind string
@@ -473,8 +475,9 @@ func (s *Store) Append(ctx context.Context, id acp.SessionId, u acp.SessionUpdat
 	if err != nil {
 		return err
 	}
-	if info := u.SessionInfoUpdate; info != nil && info.Title != nil {
-		_, err = s.db.ExecContext(ctx, `UPDATE sessions SET title = ? WHERE id = ?`, *info.Title, string(id))
+	if info := u.SessionInfoUpdate; info != nil && !info.Title.IsUnset() {
+		title, _ := info.Title.Value()
+		_, err = s.db.ExecContext(ctx, `UPDATE sessions SET title = ? WHERE id = ?`, title, string(id))
 	}
 	return err
 }

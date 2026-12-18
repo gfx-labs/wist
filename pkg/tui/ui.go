@@ -708,9 +708,12 @@ func (u *UI) applyUpdate(n acp.SessionNotification) {
 	case up.ConfigOptionUpdate != nil:
 		u.options = up.ConfigOptionUpdate.ConfigOptions
 	case up.SessionInfoUpdate != nil:
-		if t := up.SessionInfoUpdate.Title; t != nil {
-			u.title = *t
-			u.sc.SetTitle("wist · " + *t)
+		if t := up.SessionInfoUpdate.Title; t.IsNull() {
+			u.title = ""
+			u.sc.SetTitle("wist")
+		} else if t, ok := t.Value(); ok {
+			u.title = t
+			u.sc.SetTitle("wist · " + t)
 		}
 	case up.UsageUpdate != nil:
 		u.ctxUsed, u.ctxSize, u.cost = up.UsageUpdate.Used, up.UsageUpdate.Size, up.UsageUpdate.Cost
@@ -734,8 +737,8 @@ func (u *UI) applyUpdate(n acp.SessionNotification) {
 			text = "context compacted"
 		case acp.CompactionStatusFailed:
 			text = "compaction failed"
-			if c.Error != nil {
-				text += ": " + *c.Error
+			if e, ok := c.Error.Value(); ok {
+				text += ": " + e
 			}
 		case acp.CompactionStatusCancelled:
 			text = "compaction cancelled"

@@ -1186,8 +1186,8 @@ func replayBlocks(updates []acp.SessionUpdate, remote bool) []*block {
 				text = "context compacted"
 			case acp.CompactionStatusFailed:
 				text = "compaction failed"
-				if c.Error != nil {
-					text += ": " + *c.Error
+				if e, ok := c.Error.Value(); ok {
+					text += ": " + e
 				}
 			case acp.CompactionStatusCancelled:
 				text = "compaction cancelled"
