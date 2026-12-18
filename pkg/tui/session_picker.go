@@ -1651,8 +1651,8 @@ func (u *UI) spExecRename(id acp.SessionId, title string) {
 		return
 	}
 	go func() {
-		_, err := u.conn.UnstableSetSessionTitle(u.spBaseCtx(), acp.UnstableSetSessionTitleRequest{
-			SessionId: acp.UnstableSessionId(id),
+		_, err := u.conn.SetSessionTitle(u.spBaseCtx(), acp.SetSessionTitleRequest{
+			SessionId: acp.SessionId(id),
 			Title:     title,
 		})
 		u.post(func(u *UI) {

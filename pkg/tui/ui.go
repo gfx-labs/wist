@@ -65,6 +65,7 @@ type UI struct {
 	ctxSize        int
 	cost           *acp.Cost
 	turnUsage      *acp.Usage
+	turnTokens     *acp.Usage // token_usage updates since the last prompt ended
 
 	// transcript
 	blocks []*block
@@ -333,6 +334,7 @@ func (u *UI) connect(ctx context.Context, resume acp.SessionId, prompt string, a
 				Compaction:    &acp.CompactionCapabilities{},
 				ConfigOptions: &acp.SessionConfigOptionsCapabilities{Boolean: &acp.BooleanConfigOptionCapabilities{}},
 				Notices:       &acp.NoticeCapabilities{},
+				TokenUsage:    &acp.TokenUsageCapabilities{},
 			},
 		},
 	})
@@ -586,7 +588,7 @@ func (u *UI) resetSession(id acp.SessionId) {
 	u.tools = map[acp.ToolCallId]*block{}
 	u.plan = nil
 	u.title = ""
-	u.ctxUsed, u.ctxSize, u.cost, u.turnUsage = 0, 0, nil, nil
+	u.ctxUsed, u.ctxSize, u.cost, u.turnUsage, u.turnTokens = 0, 0, nil, nil, nil
 	u.scroll = 0
 	u.editStats, u.statsSummary = editStats{}, ""
 	u.files = nil
@@ -712,6 +714,8 @@ func (u *UI) applyUpdate(n acp.SessionNotification) {
 		}
 	case up.UsageUpdate != nil:
 		u.ctxUsed, u.ctxSize, u.cost = up.UsageUpdate.Used, up.UsageUpdate.Size, up.UsageUpdate.Cost
+	case up.TokenUsage != nil:
+		u.turnTokens = agent.AddUsage(u.turnTokens, up.TokenUsage.Usage)
 	case up.Notice != nil:
 		text := up.Notice.Title
 		if d := up.Notice.Description; d != nil && *d != "" {
@@ -850,6 +854,9 @@ func (u *UI) sendPrompt(id acp.SessionId, prompt []acp.ContentBlock) {
 	if u.inflight == nil {
 		u.inflight = map[acp.SessionId]int{}
 	}
+	if u.inflight[id] == 0 {
+		u.turnTokens = nil // a new turn: drop replayed or adopted usage
+	}
 	u.inflight[id]++
 	start := time.Now()
 	go func() {
@@ -935,10 +942,10 @@ func (u *UI) endTurn(id acp.SessionId, start time.Time, resp acp.PromptResponse,
 		u.errorf("%v", agent.AuthError(err, u.init))
 	} else {
 		u.lastStop = string(resp.StopReason)
-		u.turnUsage = resp.Usage
+		u.turnUsage, u.turnTokens = u.turnTokens, nil
 		msg := fmt.Sprintf("%s in %s", resp.StopReason, fmtDuration(elapsed))
-		if us := resp.Usage; us != nil {
-			msg += fmt.Sprintf(" · ↑%s ↓%s", fmtTokens(us.InputTokens), fmtTokens(us.OutputTokens))
+		if us := u.turnUsage; us != nil {
+			msg += fmt.Sprintf(" · ↑%s ↓%s", fmtTokens(agent.Count(us.InputTokens)), fmtTokens(agent.Count(us.OutputTokens)))
 			if us.CachedReadTokens != nil && *us.CachedReadTokens > 0 {
 				msg += " · cache " + fmtTokens(*us.CachedReadTokens)
 			}

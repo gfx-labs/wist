@@ -311,6 +311,7 @@ func (d *Daemon) start(p agent.Profile) (*upstream, error) {
 				Compaction:    &acp.CompactionCapabilities{},
 				ConfigOptions: &acp.SessionConfigOptionsCapabilities{Boolean: &acp.BooleanConfigOptionCapabilities{}},
 				Notices:       &acp.NoticeCapabilities{},
+				TokenUsage:    &acp.TokenUsageCapabilities{},
 			},
 		},
 	})

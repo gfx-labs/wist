@@ -276,6 +276,14 @@ func TestStreamingAndSteps(t *testing.T) {
 	send(acp.SessionUpdate{ToolCall: &acp.SessionUpdateToolCall{ToolCallId: "t1", Title: "Read a.go", Kind: acp.ToolKindRead, Status: acp.ToolCallStatusCompleted}})
 	send(text("It is "))
 	send(text("demo."))
+	// One token_usage per model request; the result adds them up, and a
+	// count only some requests reported adds what they did report.
+	send(acp.SessionUpdate{TokenUsage: &acp.SessionUpdateTokenUsage{Usage: acp.Usage{
+		TotalTokens: 5300, InputTokens: new(5210), OutputTokens: new(90), CachedReadTokens: new(5000),
+	}}})
+	send(acp.SessionUpdate{TokenUsage: &acp.SessionUpdateTokenUsage{Usage: acp.Usage{
+		TotalTokens: 120, InputTokens: new(100), OutputTokens: new(20),
+	}}})
 	var res Result
 	r.finish(&res)
 	if res.Steps != 2 {
@@ -289,6 +297,10 @@ func TestStreamingAndSteps(t *testing.T) {
 	}
 	if len(res.ToolCalls) != 1 || res.ToolCalls[0].Status != "completed" || res.ToolCalls[0].Kind != "read" {
 		t.Errorf("tool calls %+v", res.ToolCalls)
+	}
+	u := res.Usage
+	if u.InputTokens != 5310 || u.OutputTokens != 110 || u.CacheReadTokens == nil || *u.CacheReadTokens != 5000 || u.CacheWriteTokens != nil {
+		t.Errorf("usage %+v", u)
 	}
 }
 

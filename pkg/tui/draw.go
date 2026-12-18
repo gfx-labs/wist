@@ -9,6 +9,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	acp "github.com/gfx-labs/go-acp"
+	"github.com/gfx-labs/wist/pkg/agent"
 	"github.com/gfx-labs/wist/pkg/editor"
 	"github.com/gfx-labs/wist/pkg/render"
 	"github.com/rivo/uniseg"
@@ -460,7 +461,7 @@ func (u *UI) drawStatus(y, w int) {
 		l = append(l, render.Span{Text: "  " + u.statsSummary, St: render.StCyan})
 	}
 	if u.turnUsage != nil {
-		l = append(l, render.Span{Text: fmt.Sprintf("  last ↑%s ↓%s", fmtTokens(u.turnUsage.InputTokens), fmtTokens(u.turnUsage.OutputTokens)), St: render.StFaint})
+		l = append(l, render.Span{Text: fmt.Sprintf("  last ↑%s ↓%s", fmtTokens(agent.Count(u.turnUsage.InputTokens)), fmtTokens(agent.Count(u.turnUsage.OutputTokens))), St: render.StFaint})
 	}
 	render.DrawLine(sc, 1, y, w, l)
 

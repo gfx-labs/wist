@@ -23,6 +23,10 @@ func (NopClient) CompleteElicitation(context.Context, acp.CompleteElicitationNot
 	return nil
 }
 
+func (NopClient) AuthStatusUpdate(context.Context, acp.AuthStatusUpdateNotification) error {
+	return nil
+}
+
 func (NopClient) CreateElicitation(context.Context, acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
 	return acp.CreateElicitationResponse{}, acp.NewMethodNotFound(acp.ClientMethodElicitationCreate)
 }

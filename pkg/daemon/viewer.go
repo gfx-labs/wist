@@ -293,6 +293,20 @@ func (v *viewer) Logout(ctx context.Context, p acp.LogoutRequest) (acp.LogoutRes
 	return up.conn.Logout(ctx, p)
 }
 
+func (v *viewer) AuthStatus(ctx context.Context, p acp.AuthStatusRequest) (acp.AuthStatusResponse, error) {
+	up, err := v.d.agent(v.getProfile())
+	if err != nil {
+		return acp.AuthStatusResponse{}, err
+	}
+	return up.conn.AuthStatus(ctx, p)
+}
+
+// SessionOptions is not served: wist reports options per profile through
+// its own options method.
+func (v *viewer) SessionOptions(context.Context, acp.SessionOptionsRequest) (acp.SessionOptionsResponse, error) {
+	return acp.SessionOptionsResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionOptions)
+}
+
 func (v *viewer) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.NewSessionResponse, error) {
 	d := v.d
 	prof := v.getProfile()
@@ -818,12 +832,12 @@ func (v *viewer) UnstableForkSession(ctx context.Context, p acp.UnstableForkSess
 	return resp, nil
 }
 
-func (v *viewer) UnstableSetSessionTitle(ctx context.Context, p acp.UnstableSetSessionTitleRequest) (acp.UnstableSetSessionTitleResponse, error) {
+func (v *viewer) SetSessionTitle(ctx context.Context, p acp.SetSessionTitleRequest) (acp.SetSessionTitleResponse, error) {
 	up, err := v.d.agent(v.getProfile())
 	if err != nil {
-		return acp.UnstableSetSessionTitleResponse{}, err
+		return acp.SetSessionTitleResponse{}, err
 	}
-	resp, err := up.conn.UnstableSetSessionTitle(ctx, p)
+	resp, err := up.conn.SetSessionTitle(ctx, p)
 	if err != nil {
 		return resp, err
 	}

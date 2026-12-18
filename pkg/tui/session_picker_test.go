@@ -97,14 +97,14 @@ func (a *pickerTestAgent) UnstableArchiveSession(_ context.Context, req acp.Unst
 	return acp.UnstableArchiveSessionResponse{}, nil
 }
 
-func (a *pickerTestAgent) UnstableSetSessionTitle(_ context.Context, req acp.UnstableSetSessionTitleRequest) (acp.UnstableSetSessionTitleResponse, error) {
+func (a *pickerTestAgent) SetSessionTitle(_ context.Context, req acp.SetSessionTitleRequest) (acp.SetSessionTitleResponse, error) {
 	a.mu.Lock()
 	if a.renamed == nil {
 		a.renamed = make(map[acp.SessionId]string)
 	}
 	a.renamed[acp.SessionId(req.SessionId)] = req.Title
 	a.mu.Unlock()
-	return acp.UnstableSetSessionTitleResponse{}, nil
+	return acp.SetSessionTitleResponse{}, nil
 }
 
 func newPickerTestUI(t *testing.T, cwd string, a *pickerTestAgent) (*UI, tcell.SimulationScreen) {

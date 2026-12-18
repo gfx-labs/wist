@@ -282,7 +282,7 @@ func (u *UI) renameSession(id acp.SessionId, title string) {
 		return
 	}
 	go func() {
-		_, err := u.conn.UnstableSetSessionTitle(u.ctx, acp.UnstableSetSessionTitleRequest{SessionId: acp.UnstableSessionId(id), Title: title})
+		_, err := u.conn.SetSessionTitle(u.ctx, acp.SetSessionTitleRequest{SessionId: acp.SessionId(id), Title: title})
 		u.post(func(u *UI) {
 			if err != nil {
 				u.errorf("rename: %v", err)

@@ -58,6 +58,8 @@ func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 		}
 	case up.ConfigOptionUpdate != nil:
 		r.opts = up.ConfigOptionUpdate.ConfigOptions
+	case up.TokenUsage != nil:
+		r.usage = agent.AddUsage(r.usage, up.TokenUsage.Usage)
 	case up.Notice != nil:
 		text := up.Notice.Title
 		if d := up.Notice.Description; d != nil && *d != "" {

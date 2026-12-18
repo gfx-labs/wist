@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/gdamore/tcell/v2 v2.13.10
-	github.com/gfx-labs/go-acp v0.1.1
+	github.com/gfx-labs/go-acp v0.3.0
 	github.com/rivo/uniseg v0.4.7
 	github.com/urfave/cli/v3 v3.14.0
 	go.yaml.in/yaml/v3 v3.0.6

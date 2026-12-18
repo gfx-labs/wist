@@ -218,6 +218,15 @@ func (a *fakeAgent) Authenticate(context.Context, acp.AuthenticateRequest) (acp.
 func (a *fakeAgent) Logout(context.Context, acp.LogoutRequest) (acp.LogoutResponse, error) {
 	return acp.LogoutResponse{}, nil
 }
+func (a *fakeAgent) AuthStatus(context.Context, acp.AuthStatusRequest) (acp.AuthStatusResponse, error) {
+	return acp.AuthStatusResponse{}, acp.NewMethodNotFound(acp.AgentMethodAuthStatus)
+}
+func (a *fakeAgent) SessionOptions(context.Context, acp.SessionOptionsRequest) (acp.SessionOptionsResponse, error) {
+	return acp.SessionOptionsResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionOptions)
+}
+func (a *fakeAgent) SetSessionTitle(context.Context, acp.SetSessionTitleRequest) (acp.SetSessionTitleResponse, error) {
+	return acp.SetSessionTitleResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionSetTitle)
+}
 func (a *fakeAgent) Cancel(ctx context.Context, p acp.CancelNotification) error {
 	select {
 	case a.cancelled <- p.SessionId:

@@ -148,6 +148,7 @@ type runner struct {
 	midLine  bool // stdout text does not end in a newline
 	inTurn   bool
 	lastPlan string
+	usage    *acp.Usage // the turn's token_usage updates added up
 	connDead bool
 }
 
@@ -208,6 +209,7 @@ func (r *runner) run(ctx context.Context) (res Result, err error) {
 				Session: &acp.ClientSessionCapabilities{
 					ConfigOptions: &acp.SessionConfigOptionsCapabilities{Boolean: &acp.BooleanConfigOptionCapabilities{}},
 					Notices:       &acp.NoticeCapabilities{},
+					TokenUsage:    &acp.TokenUsageCapabilities{},
 				},
 			},
 		})
@@ -414,14 +416,11 @@ func (r *runner) run(ctx context.Context) (res Result, err error) {
 		return res, agent.AuthError(a.err, r.init)
 	}
 	res.StopReason = string(a.resp.StopReason)
-	if u := a.resp.Usage; u != nil {
-		res.Usage = Usage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CacheReadTokens: u.CachedReadTokens, CacheWriteTokens: u.CachedWriteTokens}
-	}
 	if a.resp.StopReason == acp.StopReasonEndTurn {
 		res.FinalOutput = strings.TrimSpace(r.segmentText())
 	}
 	msg := fmt.Sprintf("%s in %.1fs", a.resp.StopReason, time.Since(start).Seconds())
-	if a.resp.Usage != nil {
+	if res.Usage != (Usage{}) {
 		msg += fmt.Sprintf(" · ↑%d ↓%d", res.Usage.InputTokens, res.Usage.OutputTokens)
 		if c := res.Usage.CacheReadTokens; c != nil && *c > 0 {
 			msg += fmt.Sprintf(" · cache %d", *c)
@@ -457,6 +456,9 @@ func (r *runner) finish(res *Result) {
 	}
 	res.Output = r.output.String()
 	res.Steps = r.steps
+	if u := r.usage; u != nil {
+		res.Usage = Usage{InputTokens: agent.Count(u.InputTokens), OutputTokens: agent.Count(u.OutputTokens), CacheReadTokens: u.CachedReadTokens, CacheWriteTokens: u.CachedWriteTokens}
+	}
 	res.ToolCalls = []ToolCall{}
 	for _, id := range r.order {
 		t := r.tools[id]
